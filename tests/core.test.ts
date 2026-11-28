@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { averageConsumption, createExpense, createFillUp, createVehicle, currentOdometerKm, encodeCsvCell, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, lifetimeMetrics, maintenanceStatus, syncVehicleOdometers, validateVehicle, vehiclesFromCsv, vehiclesToCsv } from "../src/core";
+import { averageConsumption, costsForMonth, createExpense, createFillUp, createVehicle, currentOdometerKm, encodeCsvCell, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, lifetimeMetrics, maintenanceStatus, syncVehicleOdometers, totalCost, validateVehicle, vehiclesFromCsv, vehiclesToCsv } from "../src/core";
+import { parseBackup, serializeBackup } from "../src/backup";
 
 describe("vehicle domain", () => {
   it("requires a name and type", () => {
@@ -27,10 +28,15 @@ describe("vehicle domain", () => {
     expect(() => createExpense({ vehicleId: "v", date: "2026-01-01", category: "", amount: 1, notes: "" })).toThrow();
   });
   it("round-trips fill-up and expense CSV records", () => {
-    const fillUp = createFillUp({ vehicleId: "v", date: "2026-01-01", odometerKm: 100, liters: 10, totalAmount: 50, fullTank: true, notes: "station" }, "fill-id");
-    const expense = createExpense({ vehicleId: "v", date: "2026-01-02", category: "Repair", amount: 25, notes: "brakes" }, "expense-id");
+    const fillUp = createFillUp({ vehicleId: "v", date: "2026-01-01", odometerKm: 100, liters: 10, totalAmount: 0.29, fullTank: true, notes: "=station" }, "fill-id");
+    const expense = createExpense({ vehicleId: "v", date: "2026-01-02", category: "Repair", amount: 25, notes: "=brakes" }, "expense-id");
     expect(fillUpsFromCsv(fillUpsToCsv([fillUp]))).toEqual([fillUp]);
     expect(expensesFromCsv(expensesToCsv([expense]))).toEqual([expense]);
+  });
+  it("rejects malformed CSV quoting and duplicate imported IDs", () => {
+    expect(() => fillUpsFromCsv('id,vehicleId,date,odometerKm,liters,totalAmount,fullTank,notes\r\nid,v,2026-01-01,1,1,1,true,bad"quote')).toThrow(/quote/);
+    const row = "same,v,2026-01-01,1,1,1,true,";
+    expect(() => fillUpsFromCsv(`id,vehicleId,date,odometerKm,liters,totalAmount,fullTank,notes\r\n${row}\r\n${row}`)).toThrow(/duplicate fill-up IDs/);
   });
   it("calculates the 5000 km maintenance recommendation", () => {
     const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false, currentOdometerKm: 12400, latestMaintenanceOdometerKm: 10000, latestMaintenanceDate: "2026-01-01", oilType: "full-synthetic" }, "maintenance-id");
@@ -46,5 +52,48 @@ describe("vehicle domain", () => {
     expect(currentOdometerKm(vehicle, records)).toBe(1300);
     expect(lifetimeMetrics(records, vehicle.id)).toMatchObject({ distanceKm: 300, liters: 30, kmPerLiter: 10 });
     expect(syncVehicleOdometers([vehicle], records)[0].currentOdometerKm).toBe(1300);
+  });
+  it("calculates consumption only across complete full-tank intervals per vehicle", () => {
+    const records = [
+      createFillUp({ vehicleId: "a", date: "2026-01-01", odometerKm: 1000, liters: 20, totalAmount: 100, fullTank: true, notes: "" }, "a1"),
+      createFillUp({ vehicleId: "a", date: "2026-01-05", odometerKm: 1100, liters: 10, totalAmount: 50, fullTank: false, notes: "" }, "a2"),
+      createFillUp({ vehicleId: "b", date: "2026-01-06", odometerKm: 5000, liters: 40, totalAmount: 200, fullTank: true, notes: "" }, "b1"),
+      createFillUp({ vehicleId: "a", date: "2026-01-10", odometerKm: 1200, liters: 10, totalAmount: 50, fullTank: true, notes: "" }, "a3"),
+      createFillUp({ vehicleId: "b", date: "2026-01-15", odometerKm: 5200, liters: 20, totalAmount: 100, fullTank: true, notes: "" }, "b2"),
+      createFillUp({ vehicleId: "a", date: "2026-01-20", odometerKm: 1300, liters: 8, totalAmount: 40, fullTank: false, notes: "" }, "a4"),
+    ];
+    expect(averageConsumption(records, "a")).toBe(10);
+    expect(averageConsumption(records, "b")).toBe(10);
+    expect(lifetimeMetrics(records)).toEqual({ distanceKm: 400, liters: 40, kmPerLiter: 10 });
+  });
+  it("rejects impossible dates and amounts with sub-cent precision", () => {
+    expect(() => createFillUp({ vehicleId: "v", date: "2026-02-30", odometerKm: 1, liters: 1, totalAmount: 1, fullTank: true, notes: "" })).toThrow();
+    expect(() => createExpense({ vehicleId: "v", date: "2026-02-28", category: "Repair", amount: 1.001, notes: "" })).toThrow();
+  });
+  it("sums costs in cents and by calendar month", () => {
+    const fillUp = createFillUp({ vehicleId: "v", date: "2026-02-01", odometerKm: 1, liters: 1, totalAmount: 0.1, fullTank: false, notes: "" }, "cost-fill");
+    const febExpense = createExpense({ vehicleId: "v", date: "2026-02-28", category: "Repair", amount: 0.2, notes: "" }, "cost-feb");
+    const marExpense = createExpense({ vehicleId: "v", date: "2026-03-01", category: "Repair", amount: 0.3, notes: "" }, "cost-mar");
+    expect(totalCost([fillUp], [febExpense, marExpense])).toBe(0.6);
+    expect(costsForMonth([fillUp], [febExpense, marExpense], "2026-02")).toBe(0.3);
+    expect(() => costsForMonth([], [], "2026-13")).toThrow();
+  });
+});
+
+describe("local backup", () => {
+  it("round-trips all records with IDs and relationships", () => {
+    const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "backup-car");
+    const fillUp = createFillUp({ vehicleId: vehicle.id, date: "2026-01-01", odometerKm: 100, liters: 10, totalAmount: 50, fullTank: true, notes: "" }, "backup-fill");
+    const expense = createExpense({ vehicleId: vehicle.id, date: "2026-01-02", category: "Repair", amount: 25, notes: "" }, "backup-expense");
+    const data = { vehicles: [vehicle], fillUps: [fillUp], expenses: [expense] };
+    expect(parseBackup(serializeBackup(data))).toEqual(data);
+  });
+  it("rejects incomplete backups, duplicate IDs, and missing vehicle references", () => {
+    expect(() => parseBackup('{"format":"my-fuel-backup","schemaVersion":1,"exportedAt":"2026-01-01T00:00:00.000Z","data":{"vehicles":[]}}')).toThrow(/must contain/);
+    const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "duplicate");
+    const fillUp = createFillUp({ vehicleId: vehicle.id, date: "2026-01-01", odometerKm: 100, liters: 10, totalAmount: 50, fullTank: true, notes: "" }, "fill");
+    const data = { format: "my-fuel-backup", schemaVersion: 1, exportedAt: "2026-01-01T00:00:00.000Z", data: { vehicles: [vehicle, vehicle], fillUps: [fillUp], expenses: [] } };
+    expect(() => parseBackup(JSON.stringify(data))).toThrow(/duplicate vehicle IDs/);
+    expect(() => parseBackup(JSON.stringify({ ...data, data: { vehicles: [vehicle], fillUps: [{ ...fillUp, vehicleId: "missing" }], expenses: [] } }))).toThrow(/vehicle that does not exist/);
   });
 });

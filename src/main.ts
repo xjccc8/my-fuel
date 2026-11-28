@@ -1,15 +1,26 @@
 import "./styles.css";
-import { averageConsumption, createExpense, createFillUp, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, isPowertrain, lifetimeMetrics, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, totalCost, type Expense, type FillUp, type Powertrain, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
-import { loadExpenses, loadFillUps, loadVehicles, saveExpenses, saveFillUps, saveVehicles } from "./storage";
+import { parseBackup, serializeBackup, type LocalData } from "./backup";
+import { averageConsumption, costsForMonth, createExpense, createFillUp, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, lifetimeMetrics, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, totalCost, type Expense, type FillUp, type Powertrain, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
+import { loadDatabase, saveDatabase } from "./storage";
 
 type Tab = "fill-ups" | "expenses" | "stats" | "cars" | "settings";
 let activeTab: Tab = "cars";
-let fillUps = loadFillUps();
-let expenses = loadExpenses();
-const storedVehicles = loadVehicles();
+const storedData = loadDatabase();
+let fillUps = storedData.fillUps;
+let expenses = storedData.expenses;
+const storedVehicles = storedData.vehicles;
 let vehicles = syncVehicleOdometers(storedVehicles, fillUps);
-if (vehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) saveVehicles(vehicles);
+if (vehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) {
+  saveDatabase({ vehicles, fillUps, expenses });
+}
 const filters: Record<"fill-ups" | "expenses", string> = { "fill-ups": "", expenses: "" };
+
+function commitData(data: LocalData): void {
+  saveDatabase(data);
+  vehicles = data.vehicles;
+  fillUps = data.fillUps;
+  expenses = data.expenses;
+}
 
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application root is missing.");
@@ -44,7 +55,7 @@ function render(): void {
   app.querySelector<HTMLButtonElement>("[data-action=export]")?.addEventListener("click", () => download("my-fuel-vehicles.csv", vehiclesToCsv(vehicles), "text/csv"));
   app.querySelector<HTMLButtonElement>("[data-action=export-fill-ups]")?.addEventListener("click", () => download("my-fuel-fill-ups.csv", fillUpsToCsv(fillUps), "text/csv"));
   app.querySelector<HTMLButtonElement>("[data-action=export-expenses]")?.addEventListener("click", () => download("my-fuel-expenses.csv", expensesToCsv(expenses), "text/csv"));
-  app.querySelector<HTMLButtonElement>("[data-action=backup]")?.addEventListener("click", () => download("my-fuel-backup.json", JSON.stringify({ format: "my-fuel-backup", schemaVersion: 1, exportedAt: new Date().toISOString(), data: { vehicles, fillUps, expenses } }, null, 2), "application/json"));
+  app.querySelector<HTMLButtonElement>("[data-action=backup]")?.addEventListener("click", () => download("my-fuel-backup.json", serializeBackup({ vehicles, fillUps, expenses }), "application/json"));
   app.querySelectorAll<HTMLButtonElement>("[data-action=import]").forEach((button) => button.addEventListener("click", () => chooseImport(button.dataset.format as "json" | "csv")));
   app.querySelectorAll<HTMLButtonElement>("[data-action=import-records]").forEach((button) => button.addEventListener("click", () => chooseRecordImport(button.dataset.recordType as "fill-ups" | "expenses")));
 }
@@ -70,11 +81,14 @@ function renderRecords(kind: "fill-ups" | "expenses"): string {
 function renderStats(): string {
   const consumption = averageConsumption(fillUps);
   const lifetime = lifetimeMetrics(fillUps);
+  const today = new Date();
+  const currentMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+  const monthCosts = costsForMonth(fillUps, expenses, currentMonth);
   const dueMaintenance = vehicles.filter((vehicle) => {
     const status = maintenanceStatus(vehicle);
     return status.remainingKm !== null && status.remainingKm <= 0;
   }).length;
-  return `<div class="hero stats-hero"><div><p class="eyebrow">LOCAL INSIGHTS</p><h2>Know what your records are saying</h2><p class="muted">Metrics are calculated only from the data you keep on this device.</p></div><div class="card-actions"><button class="secondary compact-button" data-tab="fill-ups">View fuel</button><button class="secondary compact-button" data-tab="expenses">View costs</button></div></div><div class="stats-grid">${statCard("⛽", String(fillUps.length), "Fill-ups logged")}${statCard("▣", String(expenses.length), "Expenses logged")}${statCard("Σ", formatMoney(totalCost(fillUps, expenses)), "Total costs")}${statCard("◒", consumption ? `${consumption.toFixed(1)} L/100 km` : "—", "Avg consumption")}${statCard("↗", lifetime.distanceKm ? `${lifetime.distanceKm.toLocaleString()} km` : "—", "Lifetime distance")}${statCard("⌁", lifetime.kmPerLiter ? `${lifetime.kmPerLiter.toFixed(1)} km/L` : "—", "Lifetime economy")}${statCard("🔧", String(dueMaintenance), "Services due")}</div><div class="panel insight"><h2>Next best action</h2><p class="muted">${!vehicles.length ? "Add your first car to begin connecting fuel, expenses, and maintenance." : !fillUps.length ? "Log your first fill-up to start measuring distance and fuel economy." : fillUps.length < 2 ? "Add another fill-up with a new odometer reading to unlock lifetime economy." : dueMaintenance ? "A vehicle has reached its maintenance threshold. Review the Cars tab for the next service kilometre." : "Keep recording fill-ups and costs to make your lifetime metrics more useful."}</p><button class="secondary compact-button" data-tab="${!vehicles.length ? "cars" : !fillUps.length || fillUps.length < 2 ? "fill-ups" : dueMaintenance ? "cars" : "expenses"}">${!vehicles.length ? "Add a car" : !fillUps.length || fillUps.length < 2 ? "Add fuel record" : dueMaintenance ? "Review maintenance" : "Add an expense"}</button></div>`;
+  return `<div class="hero stats-hero"><div><p class="eyebrow">LOCAL INSIGHTS</p><h2>Know what your records are saying</h2><p class="muted">Metrics are calculated only from the data you keep on this device.</p></div><div class="card-actions"><button class="secondary compact-button" data-tab="fill-ups">View fuel</button><button class="secondary compact-button" data-tab="expenses">View costs</button></div></div><div class="stats-grid">${statCard("⛽", String(fillUps.length), "Fill-ups logged")}${statCard("▣", String(expenses.length), "Expenses logged")}${statCard("Σ", formatMoney(totalCost(fillUps, expenses)), "Total costs")}${statCard("▦", formatMoney(monthCosts), "This month")}${statCard("◒", consumption ? `${consumption.toFixed(1)} L/100 km` : "—", "Avg consumption")}${statCard("↗", lifetime.distanceKm ? `${lifetime.distanceKm.toLocaleString()} km` : "—", "Lifetime distance")}${statCard("⌁", lifetime.kmPerLiter ? `${lifetime.kmPerLiter.toFixed(1)} km/L` : "—", "Lifetime economy")}${statCard("🔧", String(dueMaintenance), "Services due")}</div><div class="panel insight"><h2>Next best action</h2><p class="muted">${!vehicles.length ? "Add your first car to begin connecting fuel, expenses, and maintenance." : !fillUps.length ? "Log your first fill-up to start measuring distance and fuel economy." : fillUps.length < 2 ? "Add another fill-up with a new odometer reading to unlock lifetime economy." : dueMaintenance ? "A vehicle has reached its maintenance threshold. Review the Cars tab for the next service kilometre." : "Keep recording fill-ups and costs to make your lifetime metrics more useful."}</p><button class="secondary compact-button" data-tab="${!vehicles.length ? "cars" : !fillUps.length || fillUps.length < 2 ? "fill-ups" : dueMaintenance ? "cars" : "expenses"}">${!vehicles.length ? "Add a car" : !fillUps.length || fillUps.length < 2 ? "Add fuel record" : dueMaintenance ? "Review maintenance" : "Add an expense"}</button></div>`;
 }
 
 function statCard(icon: string, value: string, label: string): string { return `<article class="stat-card"><span class="stat-icon">${icon}</span><strong>${value}</strong><span>${label}</span></article>`; }
@@ -94,27 +108,44 @@ function showVehicleForm(vehicleId?: string): void {
     const maintenanceKm = String(form.get("latestMaintenanceOdometerKm") ?? "");
     const oilValue = String(form.get("oilType") ?? "");
     const input: VehicleInput = { name: String(form.get("name") ?? ""), type: String(form.get("type") ?? ""), year: Number(form.get("year")), notes: String(form.get("notes") ?? ""), powertrain: String(form.get("powertrain")) as Powertrain, tcoEnabled: form.get("tcoEnabled") === "on", currentOdometerKm: Number(form.get("currentOdometerKm") ?? 0), latestMaintenanceOdometerKm: maintenanceKm ? Number(maintenanceKm) : null, latestMaintenanceDate: String(form.get("latestMaintenanceDate") ?? "") || null, oilType: oilValue && isOilType(oilValue) ? oilValue : null };
-    try { const saved = createVehicle(input, existing?.id); vehicles = existing ? vehicles.map((item) => item.id === existing.id ? { ...saved, createdAt: existing.createdAt } : item) : [saved, ...vehicles]; vehicles = syncVehicleOdometers(vehicles, fillUps); saveVehicles(vehicles); modal.remove(); render(); } catch (error) { modal.querySelector<HTMLElement>("[data-error]")!.textContent = error instanceof Error ? error.message : "Unable to save car."; }
+    try {
+      const saved = createVehicle(input, existing?.id);
+      const nextVehicles = existing ? vehicles.map((item) => item.id === existing.id ? { ...saved, createdAt: existing.createdAt } : item) : [saved, ...vehicles];
+      commitData({ vehicles: syncVehicleOdometers(nextVehicles, fillUps), fillUps, expenses });
+      modal.remove();
+      render();
+    } catch (error) { modal.querySelector<HTMLElement>("[data-error]")!.textContent = error instanceof Error ? error.message : "Unable to save car."; }
   });
 }
 
 function deleteVehicle(id: string): void {
   const vehicle = vehicles.find((item) => item.id === id);
   if (!vehicle || !window.confirm(`Delete "${vehicle.name}"? This only removes the local record.`)) return;
-  vehicles = vehicles.filter((item) => item.id !== id);
-  fillUps = fillUps.filter((item) => item.vehicleId !== id);
-  expenses = expenses.filter((item) => item.vehicleId !== id);
-  saveVehicles(vehicles);
-  saveFillUps(fillUps);
-  saveExpenses(expenses);
+  try {
+    commitData({
+      vehicles: vehicles.filter((item) => item.id !== id),
+      fillUps: fillUps.filter((item) => item.vehicleId !== id),
+      expenses: expenses.filter((item) => item.vehicleId !== id),
+    });
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : "The car could not be deleted.");
+    return;
+  }
   render();
 }
 
 function deleteRecord(kind: "fill-ups" | "expenses", id: string): void {
   const label = kind === "fill-ups" ? "fill-up" : "expense";
   if (!window.confirm(`Delete this ${label}? This only removes the local record.`)) return;
-  if (kind === "fill-ups") { fillUps = fillUps.filter((item) => item.id !== id); saveFillUps(fillUps); }
-  else { expenses = expenses.filter((item) => item.id !== id); saveExpenses(expenses); }
+  const nextFillUps = kind === "fill-ups" ? fillUps.filter((item) => item.id !== id) : fillUps;
+  const nextExpenses = kind === "expenses" ? expenses.filter((item) => item.id !== id) : expenses;
+  const nextVehicles = kind === "fill-ups" ? syncVehicleOdometers(vehicles, nextFillUps) : vehicles;
+  try {
+    commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : "The record could not be deleted.");
+    return;
+  }
   render();
 }
 
@@ -144,10 +175,12 @@ function showRecordForm(kind: "fill-ups" | "expenses", fields: string, recordId?
     try {
       if (kind === "fill-ups") {
         const item = createFillUp({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), odometerKm: Number(form.get("odometerKm")), liters: Number(form.get("liters")), totalAmount: Number(form.get("totalAmount")), fullTank: form.get("fullTank") === "on", notes: String(form.get("notes") ?? "") }, recordId);
-        fillUps = recordId ? fillUps.map((record) => record.id === recordId ? item : record) : [item, ...fillUps]; vehicles = syncVehicleOdometers(vehicles, fillUps); saveFillUps(fillUps); saveVehicles(vehicles);
+        const nextFillUps = recordId ? fillUps.map((record) => record.id === recordId ? item : record) : [item, ...fillUps];
+        commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses });
       } else {
         const item = createExpense({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), category: String(form.get("category")), amount: Number(form.get("amount")), notes: String(form.get("notes") ?? "") }, recordId);
-        expenses = recordId ? expenses.map((record) => record.id === recordId ? item : record) : [item, ...expenses]; saveExpenses(expenses);
+        const nextExpenses = recordId ? expenses.map((record) => record.id === recordId ? item : record) : [item, ...expenses];
+        commitData({ vehicles, fillUps, expenses: nextExpenses });
       }
       modal.remove(); render();
     } catch (error) { modal.querySelector<HTMLElement>("[data-error]")!.textContent = error instanceof Error ? error.message : "Unable to save record."; }
@@ -165,15 +198,18 @@ function chooseImport(format: "json" | "csv"): void {
       const text = await file.text();
       if (format === "csv") {
         const importedVehicles = vehiclesFromCsv(text);
-        vehicles = [...importedVehicles, ...vehicles.filter((existing) => !importedVehicles.some((item) => item.id === existing.id))];
+        const nextVehicles = [...importedVehicles, ...vehicles.filter((existing) => !importedVehicles.some((item) => item.id === existing.id))];
+        commitData({ vehicles: nextVehicles, fillUps, expenses });
       } else {
         const imported = parseBackup(text);
-        vehicles = syncVehicleOdometers([...imported.vehicles, ...vehicles.filter((existing) => !imported.vehicles.some((item) => item.id === existing.id))], fillUps);
-        fillUps = [...imported.fillUps, ...fillUps.filter((existing) => !imported.fillUps.some((item) => item.id === existing.id))];
-        expenses = [...imported.expenses, ...expenses.filter((existing) => !imported.expenses.some((item) => item.id === existing.id))];
-        vehicles = syncVehicleOdometers(vehicles, fillUps);
+        const nextFillUps = [...imported.fillUps, ...fillUps.filter((existing) => !imported.fillUps.some((item) => item.id === existing.id))];
+        const nextExpenses = [...imported.expenses, ...expenses.filter((existing) => !imported.expenses.some((item) => item.id === existing.id))];
+        const nextVehicles = syncVehicleOdometers(
+          [...imported.vehicles, ...vehicles.filter((existing) => !imported.vehicles.some((item) => item.id === existing.id))],
+          nextFillUps,
+        );
+        commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
       }
-      saveVehicles(vehicles); saveFillUps(fillUps); saveExpenses(expenses);
       render();
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "The selected file could not be imported.");
@@ -195,36 +231,13 @@ function chooseRecordImport(kind: "fill-ups" | "expenses"): void {
       const importedExpenses = kind === "expenses" ? expensesFromCsv(await file.text()) : [];
       const imported = kind === "fill-ups" ? importedFillUps : importedExpenses;
       if (imported.some((item) => !vehicles.some((vehicle) => vehicle.id === item.vehicleId))) throw new Error("CSV contains records for vehicles that are not in this device's local data.");
-      if (kind === "fill-ups") { fillUps = [...importedFillUps, ...fillUps.filter((item) => !importedFillUps.some((incoming) => incoming.id === item.id))]; vehicles = syncVehicleOdometers(vehicles, fillUps); saveFillUps(fillUps); saveVehicles(vehicles); }
-      else { expenses = [...importedExpenses, ...expenses.filter((item) => !importedExpenses.some((incoming) => incoming.id === item.id))]; saveExpenses(expenses); }
+      const nextFillUps = kind === "fill-ups" ? [...importedFillUps, ...fillUps.filter((item) => !importedFillUps.some((incoming) => incoming.id === item.id))] : fillUps;
+      const nextExpenses = kind === "expenses" ? [...importedExpenses, ...expenses.filter((item) => !importedExpenses.some((incoming) => incoming.id === item.id))] : expenses;
+      commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses: nextExpenses });
       render();
     } catch (error) { window.alert(error instanceof Error ? error.message : "The selected CSV could not be imported."); }
   };
   input.click();
-}
-
-function parseBackup(text: string) {
-  const backup: unknown = JSON.parse(text);
-  if (!backup || typeof backup !== "object" || !("format" in backup) || backup.format !== "my-fuel-backup" || !("schemaVersion" in backup) || backup.schemaVersion !== 1 || !("data" in backup) || !backup.data || typeof backup.data !== "object" || !("vehicles" in backup.data) || !Array.isArray(backup.data.vehicles)) throw new Error("This is not a supported My Fuel backup.");
-  const importedVehicles = backup.data.vehicles.map((item) => {
-    if (!item || typeof item !== "object") throw new Error("Backup contains an invalid vehicle.");
-    const value = item as Record<string, unknown>;
-    if (typeof value.id !== "string" || typeof value.createdAt !== "string" || !isPowertrain(value.powertrain) || typeof value.tcoEnabled !== "boolean") throw new Error("Backup contains an invalid vehicle record.");
-    const oilType = isOilType(value.oilType) ? value.oilType : null;
-    const vehicle = createVehicle({ name: String(value.name ?? ""), type: String(value.type ?? ""), year: Number(value.year), notes: String(value.notes ?? ""), powertrain: value.powertrain, tcoEnabled: value.tcoEnabled, currentOdometerKm: Number(value.currentOdometerKm ?? 0), latestMaintenanceOdometerKm: value.latestMaintenanceOdometerKm === null || value.latestMaintenanceOdometerKm === undefined ? null : Number(value.latestMaintenanceOdometerKm), latestMaintenanceDate: typeof value.latestMaintenanceDate === "string" ? value.latestMaintenanceDate : null, oilType }, value.id);
-    return { ...vehicle, createdAt: value.createdAt };
-  });
-  const importedFillUps = "fillUps" in backup.data && Array.isArray(backup.data.fillUps) ? backup.data.fillUps.map((item) => {
-    if (!item || typeof item !== "object") throw new Error("Backup contains an invalid fill-up.");
-    const value = item as Record<string, unknown>;
-    return createFillUp({ vehicleId: String(value.vehicleId), date: String(value.date), odometerKm: Number(value.odometerKm), liters: Number(value.liters), totalAmount: Number(value.totalAmount), fullTank: value.fullTank === true, notes: String(value.notes ?? "") }, String(value.id));
-  }) : [];
-  const importedExpenses = "expenses" in backup.data && Array.isArray(backup.data.expenses) ? backup.data.expenses.map((item) => {
-    if (!item || typeof item !== "object") throw new Error("Backup contains an invalid expense.");
-    const value = item as Record<string, unknown>;
-    return createExpense({ vehicleId: String(value.vehicleId), date: String(value.date), category: String(value.category), amount: Number(value.amount), notes: String(value.notes ?? "") }, String(value.id));
-  }) : [];
-  return { vehicles: importedVehicles, fillUps: importedFillUps, expenses: importedExpenses };
 }
 
 function formatMoney(value: number): string { return `₱${value.toFixed(2)}`; }
