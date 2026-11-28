@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 import "./styles.css";
 import { parseBackup, serializeBackup, type LocalData } from "./backup";
 import { chargingSessionsFromCsv, chargingSessionsToCsv, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, lifetimeMetrics, maintenanceRecordsFromCsv, maintenanceRecordsToCsv, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, type ChargingSession, type Expense, type FillUp, type MaintenanceRecord, type Powertrain, type Vehicle, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
@@ -5,6 +7,7 @@ import { convertDistance, convertEfficiency, convertEnergyEfficiency, convertVol
 import { mergeImportedData, previewJsonBackup } from "./portability";
 import { DEFAULT_PREFERENCES, loadPreferences, resetPreferences, savePreferences, validatePreferences, type Preferences } from "./preferences";
 import { loadDatabase, saveDatabase } from "./storage";
+import { registerPwa, type PwaController, type PwaStatus } from "./registerPwa";
 
 type Tab = "fill-ups" | "expenses" | "stats" | "cars" | "settings";
 let activeTab: Tab = "cars";
@@ -15,6 +18,9 @@ let maintenanceRecords: MaintenanceRecord[] = [];
 let vehicles: Vehicle[] = [];
 let preferences: Preferences = loadPreferences();
 let databaseCurrency = preferences.currency;
+let pwaStatus: PwaStatus = { online: true, update: "checking" };
+let pwaController: PwaController | null = null;
+let applicationReady = false;
 const filters = {
   fillUpsVehicle: "",
   fillUpsMonth: "",
@@ -75,6 +81,15 @@ async function initialize(): Promise<void> {
     expenses = nextExpenses;
     chargingSessions = nextChargingSessions;
     maintenanceRecords = nextMaintenanceRecords;
+    if (import.meta.env.PROD) {
+      pwaController = registerPwa((status) => {
+        pwaStatus = status;
+        if (applicationReady) render();
+      });
+    } else {
+      pwaStatus = { online: true, update: "unavailable" };
+    }
+    applicationReady = true;
     render();
   } catch (error) {
     app.innerHTML = `<main class="shell"><section class="content"><div class="empty"><h2>Unable to load your local data</h2><p>${escapeHtml(error instanceof Error ? error.message : "The saved database could not be opened.")}</p></div></section></main>`;
@@ -94,10 +109,12 @@ function render(): void {
   app.innerHTML = `
     <main class="shell">
       <header class="topbar"><div><p class="eyebrow">MY FUEL</p><h1>${activeTab === "cars" ? "Your cars" : tabLabel(activeTab)}</h1></div><button class="icon-button" aria-label="Export vehicles" data-action="export">⇩</button></header>
+      <p class="pwa-status" role="status" aria-live="polite"><span>${pwaStatus.online ? "Online" : "Offline"}</span><span class="pwa-update"> · ${pwaStatus.update === "available" ? "App update ready" : pwaStatus.update === "ready" ? "App shell ready" : pwaStatus.update === "checking" ? "Checking for updates" : "Updates unavailable"}</span>${pwaStatus.update === "available" ? '<button class="pwa-update-button" data-action="apply-update">Reload to update</button>' : ""}</p>
       <section class="content">${renderTab()}</section>
       <nav class="tabs" aria-label="Primary navigation">${(["fill-ups", "expenses", "stats", "cars", "settings"] as Tab[]).map((tab) => `<button class="${tab === activeTab ? "active" : ""}" data-tab="${tab}"><span>${tabIcon(tab)}</span>${tabLabel(tab)}</button>`).join("")}</nav>
     </main>`;
   app.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((button) => button.addEventListener("click", () => { activeTab = button.dataset.tab as Tab; render(); }));
+  app.querySelector<HTMLButtonElement>("[data-action=apply-update]")?.addEventListener("click", () => pwaController?.activateUpdate());
   app.querySelectorAll<HTMLButtonElement>("[data-action=add-car]").forEach((button) => button.addEventListener("click", () => showVehicleForm()));
   app.querySelectorAll<HTMLButtonElement>("[data-action=add-fill-up]").forEach((button) => button.addEventListener("click", () => showFillUpForm(undefined, button.dataset.vehicleId)));
   app.querySelectorAll<HTMLButtonElement>("[data-action=add-expense]").forEach((button) => button.addEventListener("click", () => showExpenseForm(undefined, button.dataset.vehicleId)));

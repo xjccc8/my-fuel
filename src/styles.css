@@ -32,6 +32,9 @@ h1, h2, p { margin-top: 0; } h1 { font-size: 2rem; margin-bottom: 0; } h2 { font
 :root[data-theme="light"] .vehicle-metrics strong { color: #202719; }
 :root[data-theme="light"] .secondary:hover, :root[data-theme="light"] .icon-button:hover { background: #dce6cf; }
 .settings-panel { margin-bottom: 16px; }
+.pwa-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 18px 0 -18px; color: var(--muted); font-size: .8rem; }
+.pwa-update-button { min-height: 36px; border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; background: var(--elevated); color: var(--olive-bright); font-weight: 700; }
+.pwa-update-button:hover { border-color: var(--olive); }
 .settings-panel label { display: block; color: var(--muted); font-size: .85rem; margin: 15px 0; }
 .settings-panel select, .settings-panel input { display: block; width: 100%; margin-top: 7px; border: 1px solid var(--border); border-radius: 11px; background: var(--ink); color: inherit; padding: 12px; min-height: 44px; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 14px; }

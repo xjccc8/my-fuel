@@ -1,0 +1,18 @@
+{
+  "name": "My Fuel",
+  "short_name": "My Fuel",
+  "description": "Track your vehicles, fuel, charging, and maintenance on your device.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0e0a",
+  "theme_color": "#0b0e0a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
