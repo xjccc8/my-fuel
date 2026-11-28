@@ -30,9 +30,7 @@ export function previewJsonBackup(text: string, current: LocalData): ImportPrevi
   } catch (error) {
     return invalidPreview(error instanceof Error ? error.message : "The backup could not be imported.");
   }
-  const hasExistingAmounts = current.fillUps.length > 0 || current.expenses.length > 0 ||
-    current.chargingSessions.length > 0 || current.maintenanceRecords.length > 0;
-  if (hasExistingAmounts && imported.currency !== current.currency) {
+  if (imported.currency !== current.currency) {
     return invalidPreview("This backup uses a different currency. Match the database currency before importing to avoid mixing amounts.");
   }
   try {
@@ -54,9 +52,7 @@ export function previewJsonBackup(text: string, current: LocalData): ImportPrevi
 }
 
 export function mergeImportedData(current: LocalData, imported: LocalData): LocalData {
-  const hasExistingAmounts = current.fillUps.length > 0 || current.expenses.length > 0 ||
-    current.chargingSessions.length > 0 || current.maintenanceRecords.length > 0;
-  if (hasExistingAmounts && imported.currency !== current.currency) {
+  if (imported.currency !== current.currency) {
     throw new Error("This backup uses a different currency. Match the database currency before importing to avoid mixing amounts.");
   }
   validateLocalData(imported);
@@ -70,7 +66,7 @@ export function mergeImportedData(current: LocalData, imported: LocalData): Loca
   );
   const merged: LocalData = {
     vehicles, fillUps, expenses, chargingSessions, maintenanceRecords,
-    currency: hasExistingAmounts ? current.currency : imported.currency,
+    currency: current.currency,
   };
   validateLocalData(merged);
   return merged;

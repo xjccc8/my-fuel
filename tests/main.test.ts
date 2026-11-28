@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalData } from "../src/backup";
-import { expensesToCsv } from "../src/core";
+import { createVehicle, expensesToCsv, vehiclesToCsv } from "../src/core";
 import { loadDatabase, saveDatabase } from "../src/storage";
 
 vi.mock("../src/storage", () => ({
@@ -15,6 +15,7 @@ describe("application startup and persistence", () => {
   let renderCount: number;
   let recordImportHandler: (() => void) | undefined;
   let backupImportHandler: (() => void) | undefined;
+  let vehicleCsvImportHandler: (() => void) | undefined;
   let importInput: {
     files: { text: () => Promise<string> }[] | null;
     onchange: (() => Promise<void>) | null;
@@ -30,6 +31,7 @@ describe("application startup and persistence", () => {
     renderCount = 0;
     recordImportHandler = undefined;
     backupImportHandler = undefined;
+    vehicleCsvImportHandler = undefined;
     importInput = undefined;
     alertMessage = undefined;
 
@@ -46,10 +48,16 @@ describe("application startup and persistence", () => {
           dataset: { recordType: "expenses" },
           addEventListener: (_type: string, handler: () => void) => { recordImportHandler = handler; },
         }];
-        if (selector === "[data-action=import]") return [{
-          dataset: { format: "json" },
-          addEventListener: (_type: string, handler: () => void) => { backupImportHandler = handler; },
-        }];
+        if (selector === "[data-action=import]") return [
+          {
+            dataset: { format: "json" },
+            addEventListener: (_type: string, handler: () => void) => { backupImportHandler = handler; },
+          },
+          {
+            dataset: { format: "csv" },
+            addEventListener: (_type: string, handler: () => void) => { vehicleCsvImportHandler = handler; },
+          },
+        ];
         return [];
       },
       querySelector: () => null,
@@ -106,7 +114,7 @@ describe("application startup and persistence", () => {
     expect(markup).toBe(markupBeforeImport);
   });
 
-  it("restores the database currency from an imported backup", async () => {
+  it("rejects a backup with a different currency when the database has no amounts", async () => {
     vi.mocked(loadDatabase).mockResolvedValueOnce(emptyData);
     await import("../src/main");
     await vi.waitFor(() => expect(markup).toContain("Your cars"));
@@ -122,6 +130,20 @@ describe("application startup and persistence", () => {
     }];
     await importInput!.onchange!();
 
-    expect(saveDatabase).toHaveBeenCalledWith({ ...emptyData, currency: "CAD" });
+    expect(saveDatabase).not.toHaveBeenCalled();
+    expect(alertMessage).toContain("different currency");
+  });
+
+  it("keeps the configured database currency when importing vehicles from CSV", async () => {
+    vi.mocked(loadDatabase).mockResolvedValueOnce(emptyData);
+    await import("../src/main");
+    await vi.waitFor(() => expect(markup).toContain("Your cars"));
+
+    vehicleCsvImportHandler?.();
+    const vehicle = createVehicle({ name: "Imported car", type: "EV", year: 2025, notes: "", powertrain: "electric", tcoEnabled: false }, "csv-car");
+    importInput!.files = [{ text: async () => vehiclesToCsv([vehicle]) }];
+    await importInput!.onchange!();
+
+    expect(saveDatabase).toHaveBeenCalledWith({ ...emptyData, vehicles: [vehicle] });
   });
 });

@@ -22,6 +22,22 @@ describe("vehicle domain", () => {
     const original = createVehicle({ name: "Family, car", type: "EV", year: 2025, notes: "Home\ncharger", powertrain: "electric", tcoEnabled: true }, "csv-id");
     expect(vehiclesFromCsv(vehiclesToCsv([original]))).toEqual([original]);
   });
+  it("round-trips CSV fields with commas, newlines, formula prefixes, and embedded quotes", () => {
+    const original = createFillUp({
+      vehicleId: "v",
+      date: "2026-01-01",
+      odometerKm: 100,
+      liters: 10,
+      totalAmount: 12.5,
+      fullTank: true,
+      notes: '=Pump, service\n"premium" grade',
+    }, "quoted-csv-id");
+    const csv = fillUpsToCsv([original]);
+
+    expect(csv).toContain("'=Pump");
+    expect(csv).toContain("\n\"\"premium\"\" grade");
+    expect(fillUpsFromCsv(csv)).toEqual([original]);
+  });
   it("calculates consumption only with usable distance", () => {
     const records = [
       createFillUp({ vehicleId: "v", date: "2026-01-01", odometerKm: 1000, liters: 20, totalAmount: 100, fullTank: true, notes: "" }, "a"),
@@ -136,6 +152,16 @@ describe("local backup", () => {
     const missingRelationship = { vehicles: [vehicle], fillUps: [fillUp], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "PHP" };
     const envelope = { format: "my-fuel-backup", schemaVersion: 1, exportedAt: "2026-01-01T00:00:00.000Z", data: missingRelationship };
     expect(previewJsonBackup(JSON.stringify(envelope), current).invalidCount).toBe(1);
+  });
+
+  it("rejects a different imported currency even when the database has no amounts", () => {
+    const current = { vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "PHP" };
+    const imported = { ...current, currency: "CAD" };
+    const backup = serializeBackup(imported);
+
+    expect(previewJsonBackup(backup, current)).toMatchObject({ invalidCount: 1, validCount: 0 });
+    expect(previewJsonBackup(backup, current).errors.join(" ")).toMatch(/different currency/);
+    expect(() => mergeImportedData(current, imported)).toThrow(/different currency/);
   });
 
   describe("preferences and analytics", () => {
