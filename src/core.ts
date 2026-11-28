@@ -266,13 +266,17 @@ export function averageConsumption(fillUps: FillUp[], vehicleId?: string): numbe
   return distanceKm > 0 && liters > 0 ? (liters / distanceKm) * 100 : null;
 }
 
-export function currentOdometerKm(vehicle: Vehicle, fillUps: FillUp[]): number {
-  return Math.max(vehicle.currentOdometerKm, ...fillUps.filter((item) => item.vehicleId === vehicle.id).map((item) => item.odometerKm));
+export function currentOdometerKm(vehicle: Vehicle, fillUps: FillUp[], chargingSessions: ChargingSession[] = []): number {
+  return Math.max(
+    vehicle.currentOdometerKm,
+    ...fillUps.filter((item) => item.vehicleId === vehicle.id).map((item) => item.odometerKm),
+    ...chargingSessions.filter((item) => item.vehicleId === vehicle.id).map((item) => item.odometerKm),
+  );
 }
 
-export function syncVehicleOdometers(vehicles: Vehicle[], fillUps: FillUp[]): Vehicle[] {
+export function syncVehicleOdometers(vehicles: Vehicle[], fillUps: FillUp[], chargingSessions: ChargingSession[] = []): Vehicle[] {
   return vehicles.map((vehicle) => {
-    const current = currentOdometerKm(vehicle, fillUps);
+    const current = currentOdometerKm(vehicle, fillUps, chargingSessions);
     return current === vehicle.currentOdometerKm ? vehicle : { ...vehicle, currentOdometerKm: current };
   });
 }

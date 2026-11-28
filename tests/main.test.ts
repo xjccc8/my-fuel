@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalData } from "../src/backup";
 import { createVehicle, expensesToCsv, vehiclesToCsv } from "../src/core";
-import { loadDatabase, saveDatabase } from "../src/storage";
+import { loadDatabaseSnapshot, saveDatabase } from "../src/storage";
 
 vi.mock("../src/storage", () => ({
-  loadDatabase: vi.fn(),
+  loadDatabaseSnapshot: vi.fn(),
   saveDatabase: vi.fn(),
 }));
 
@@ -80,11 +80,11 @@ describe("application startup and persistence", () => {
 
   it("loads saved data before rendering the application", async () => {
     let resolveLoad!: (data: LocalData) => void;
-    vi.mocked(loadDatabase).mockReturnValueOnce(new Promise((resolve) => { resolveLoad = resolve; }));
+    vi.mocked(loadDatabaseSnapshot).mockReturnValueOnce(new Promise((resolve) => { resolveLoad = (data) => resolve({ data, revision: 3 }); }));
 
     await import("../src/main");
 
-    expect(loadDatabase).toHaveBeenCalledOnce();
+    expect(loadDatabaseSnapshot).toHaveBeenCalledOnce();
     expect(markup).toContain("Loading your local data");
     expect(markup).not.toContain("Your cars");
 
@@ -93,7 +93,7 @@ describe("application startup and persistence", () => {
   });
 
   it("does not render a successful record import when saving fails", async () => {
-    vi.mocked(loadDatabase).mockResolvedValueOnce(emptyData);
+    vi.mocked(loadDatabaseSnapshot).mockResolvedValueOnce({ data: emptyData, revision: 0 });
     vi.mocked(saveDatabase).mockRejectedValueOnce(new Error("Disk is unavailable."));
 
     await import("../src/main");
@@ -115,7 +115,7 @@ describe("application startup and persistence", () => {
   });
 
   it("rejects a backup with a different currency when the database has no amounts", async () => {
-    vi.mocked(loadDatabase).mockResolvedValueOnce(emptyData);
+    vi.mocked(loadDatabaseSnapshot).mockResolvedValueOnce({ data: emptyData, revision: 0 });
     await import("../src/main");
     await vi.waitFor(() => expect(markup).toContain("Your cars"));
 
@@ -135,7 +135,7 @@ describe("application startup and persistence", () => {
   });
 
   it("keeps the configured database currency when importing vehicles from CSV", async () => {
-    vi.mocked(loadDatabase).mockResolvedValueOnce(emptyData);
+    vi.mocked(loadDatabaseSnapshot).mockResolvedValueOnce({ data: emptyData, revision: 0 });
     await import("../src/main");
     await vi.waitFor(() => expect(markup).toContain("Your cars"));
 
@@ -144,6 +144,6 @@ describe("application startup and persistence", () => {
     importInput!.files = [{ text: async () => vehiclesToCsv([vehicle]) }];
     await importInput!.onchange!();
 
-    expect(saveDatabase).toHaveBeenCalledWith({ ...emptyData, vehicles: [vehicle] });
+    expect(saveDatabase).toHaveBeenCalledWith({ ...emptyData, vehicles: [vehicle] }, 0);
   });
 });

@@ -63,6 +63,7 @@ export function mergeImportedData(current: LocalData, imported: LocalData): Loca
   const vehicles = syncVehicleOdometers(
     [...imported.vehicles, ...current.vehicles.filter((existing) => !imported.vehicles.some((item) => item.id === existing.id))],
     fillUps,
+    chargingSessions,
   );
   const merged: LocalData = {
     vehicles, fillUps, expenses, chargingSessions, maintenanceRecords,

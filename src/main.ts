@@ -5,8 +5,8 @@ import { parseBackup, serializeBackup, type LocalData } from "./backup";
 import { chargingSessionsFromCsv, chargingSessionsToCsv, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, lifetimeMetrics, maintenanceRecordsFromCsv, maintenanceRecordsToCsv, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, type ChargingSession, type Expense, type FillUp, type MaintenanceRecord, type Powertrain, type Vehicle, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
 import { convertDistance, convertEfficiency, convertEnergyEfficiency, convertVolume, deriveAnalytics } from "./analytics";
 import { mergeImportedData, previewJsonBackup } from "./portability";
-import { DEFAULT_PREFERENCES, loadPreferences, resetPreferences, savePreferences, validatePreferences, type Preferences } from "./preferences";
-import { loadDatabase, saveDatabase } from "./storage";
+import { loadPreferences, resetPreferences, savePreferences, validatePreferences, type Preferences } from "./preferences";
+import { loadDatabaseSnapshot, saveDatabase } from "./storage";
 import { registerPwa, type PwaController, type PwaStatus } from "./registerPwa";
 
 type Tab = "fill-ups" | "expenses" | "stats" | "cars" | "settings";
@@ -18,6 +18,7 @@ let maintenanceRecords: MaintenanceRecord[] = [];
 let vehicles: Vehicle[] = [];
 let preferences: Preferences = loadPreferences();
 let databaseCurrency = preferences.currency;
+let databaseRevision = 0;
 let pwaStatus: PwaStatus = { online: true, update: "checking" };
 let pwaController: PwaController | null = null;
 let applicationReady = false;
@@ -36,7 +37,7 @@ const filters = {
 
 async function commitData(data: Omit<LocalData, "currency"> & { currency?: string }): Promise<void> {
   const canonicalData: LocalData = { ...data, currency: data.currency ?? databaseCurrency };
-  await saveDatabase(canonicalData);
+  databaseRevision = await saveDatabase(canonicalData, databaseRevision);
   databaseCurrency = canonicalData.currency;
   vehicles = data.vehicles;
   fillUps = data.fillUps;
@@ -64,7 +65,9 @@ async function initialize(): Promise<void> {
   });
   app.innerHTML = `<main class="shell"><section class="content"><div class="empty"><h2>Loading your local data</h2></div></section></main>`;
   try {
-    const storedData = await loadDatabase(preferences.currency);
+    const loadedDatabase = await loadDatabaseSnapshot(preferences.currency);
+    const storedData = loadedDatabase.data;
+    databaseRevision = loadedDatabase.revision;
     databaseCurrency = storedData.currency;
     if (preferences.currency !== databaseCurrency) preferences = { ...preferences, currency: databaseCurrency };
     const nextFillUps = storedData.fillUps;
@@ -72,9 +75,9 @@ async function initialize(): Promise<void> {
     const nextChargingSessions = storedData.chargingSessions;
     const nextMaintenanceRecords = storedData.maintenanceRecords;
     const storedVehicles = storedData.vehicles;
-    const nextVehicles = syncVehicleOdometers(storedVehicles, nextFillUps);
+    const nextVehicles = syncVehicleOdometers(storedVehicles, nextFillUps, nextChargingSessions);
     if (nextVehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) {
-      await saveDatabase({ ...storedData, vehicles: nextVehicles });
+      databaseRevision = await saveDatabase({ ...storedData, vehicles: nextVehicles }, databaseRevision);
     }
     vehicles = nextVehicles;
     fillUps = nextFillUps;
@@ -134,9 +137,7 @@ function render(): void {
   app.querySelectorAll<HTMLSelectElement | HTMLInputElement>("[data-preference]").forEach((input) => input.addEventListener("change", () => updatePreference(input.dataset.preference as keyof Preferences, input.value)));
   app.querySelector<HTMLButtonElement>("[data-action=reset-preferences]")?.addEventListener("click", async () => {
     try {
-      const reset = { ...DEFAULT_PREFERENCES };
-      if (reset.currency !== databaseCurrency) await commitData({ ...currentLocalData(), currency: reset.currency });
-      preferences = resetPreferences();
+      preferences = { ...resetPreferences(), currency: databaseCurrency };
       render();
     } catch {
       const error = app.querySelector<HTMLElement>("[data-preference-error]");
@@ -178,6 +179,10 @@ async function updatePreference(key: keyof Preferences, value: string): Promise<
   }
   try {
     if (key === "currency" && candidate.currency !== databaseCurrency) {
+      if (!window.confirm(`Change database currency to ${candidate.currency}? Historical amounts will not be converted and will be displayed using this currency code.`)) {
+        render();
+        return;
+      }
       await commitData({ ...currentLocalData(), currency: candidate.currency });
     }
     preferences = savePreferences(candidate);
@@ -217,7 +222,7 @@ function renderCars(): string {
     const carExpenses = expenses.filter((item) => item.vehicleId === v.id).length;
     const dueLabel = maintenance.remainingKm !== null && maintenance.remainingKm <= 0 ? "Due" : maintenance.nextDueKm ? formatDistance(maintenance.nextDueKm) : "—";
     const serviceLabel = maintenance.remainingKm === null ? maintenance.label : maintenance.remainingKm <= 0 ? maintenance.label : `${formatDistance(maintenance.remainingKm)} remaining`;
-    return `<article class="card vehicle-card"><div class="vehicle-main"><div class="vehicle-title"><span class="vehicle-mark">🚙</span><div><h2>${escapeHtml(v.name)}</h2><p>${escapeHtml(v.type)} · ${v.year}</p></div></div><div class="vehicle-metrics"><span><strong>${formatDistance(currentOdometerKm(v, fillUps))}</strong> odometer</span><span><strong>${metrics.kmPerLiter ? formatFuelEfficiency(100 / metrics.kmPerLiter) : "—"}</strong> economy</span><span><strong>${dueLabel}</strong> service due</span></div><p class="maintenance">${v.oilType ? `${oilTypeLabels[v.oilType] ?? escapeHtml(v.oilType)} oil · ${serviceLabel}` : serviceLabel}</p></div><div class="vehicle-footer"><span class="badge">${powertrainLabels[v.powertrain]}</span><span class="record-count">${carFillUps} fill-ups · ${carExpenses} expenses</span><div class="card-actions"><button class="edit" data-action="add-fill-up" data-vehicle-id="${escapeHtml(v.id)}">＋ Fuel</button><button class="edit" data-action="add-expense" data-vehicle-id="${escapeHtml(v.id)}">＋ Cost</button><button class="edit" data-action="add-maintenance" data-vehicle-id="${escapeHtml(v.id)}">＋ Service</button><button class="edit" data-edit-vehicle="${escapeHtml(v.id)}" aria-label="Edit ${escapeHtml(v.name)}">Edit</button><button class="delete" data-delete-id="${escapeHtml(v.id)}" aria-label="Delete ${escapeHtml(v.name)}">×</button></div></div></article>`;
+    return `<article class="card vehicle-card"><div class="vehicle-main"><div class="vehicle-title"><span class="vehicle-mark">🚙</span><div><h2>${escapeHtml(v.name)}</h2><p>${escapeHtml(v.type)} · ${v.year}</p></div></div><div class="vehicle-metrics"><span><strong>${formatDistance(currentOdometerKm(v, fillUps, chargingSessions))}</strong> odometer</span><span><strong>${metrics.kmPerLiter ? formatFuelEfficiency(100 / metrics.kmPerLiter) : "—"}</strong> economy</span><span><strong>${dueLabel}</strong> service due</span></div><p class="maintenance">${v.oilType ? `${oilTypeLabels[v.oilType] ?? escapeHtml(v.oilType)} oil · ${serviceLabel}` : serviceLabel}</p></div><div class="vehicle-footer"><span class="badge">${powertrainLabels[v.powertrain]}</span><span class="record-count">${carFillUps} fill-ups · ${carExpenses} expenses</span><div class="card-actions"><button class="edit" data-action="add-fill-up" data-vehicle-id="${escapeHtml(v.id)}">＋ Fuel</button><button class="edit" data-action="add-expense" data-vehicle-id="${escapeHtml(v.id)}">＋ Cost</button><button class="edit" data-action="add-maintenance" data-vehicle-id="${escapeHtml(v.id)}">＋ Service</button><button class="edit" data-edit-vehicle="${escapeHtml(v.id)}" aria-label="Edit ${escapeHtml(v.name)}">Edit</button><button class="delete" data-delete-id="${escapeHtml(v.id)}" aria-label="Delete ${escapeHtml(v.name)}">×</button></div></div></article>`;
   }).join("")}</div>` : `<div class="empty"><div class="empty-icon">🚙</div><h2>Start with your first car</h2><p>Add a car to connect fuel records, expenses, maintenance reminders, and lifetime statistics.</p><button class="primary" data-action="add-car">Add car</button></div>`;
   if (!vehicles.length) return vehiclesMarkup;
   const records = maintenanceRecords
@@ -378,7 +383,7 @@ function showVehicleForm(vehicleId?: string): void {
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
   modal.setAttribute("aria-label", `${existing ? "Edit" : "Add"} car`);
-  modal.innerHTML = `<form class="form panel"><div class="form-header"><div><p class="eyebrow">${existing ? "EDIT CAR" : "NEW CAR"}</p><h2>${existing ? "Edit car" : "Add a car"}</h2></div><button type="button" class="close" aria-label="Close">×</button></div><label>Name<input name="name" required value="${escapeHtml(existing?.name ?? "")}" placeholder="e.g. Daily driver"></label><label>Type<input name="type" required value="${escapeHtml(existing?.type ?? "")}" placeholder="e.g. Toyota Corolla"></label><label>Year<input name="year" required type="number" min="1886" max="${new Date().getFullYear() + 1}" value="${existing?.year ?? new Date().getFullYear()}"></label><label>Drive type<select name="powertrain">${Object.entries(powertrainLabels).map(([value, label]) => `<option value="${value}" ${existing?.powertrain === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Current odometer (${preferences.distanceUnit})<input name="currentOdometerKm" type="number" min="0" step="any" value="${existing ? formatDistanceInput(currentOdometerKm(existing, fillUps)) : 0}"></label><fieldset><legend>Latest oil service (optional)</legend><label>Service odometer (${preferences.distanceUnit})<input name="latestMaintenanceOdometerKm" type="number" min="0" step="any" value="${existing?.latestMaintenanceOdometerKm === null || existing?.latestMaintenanceOdometerKm === undefined ? "" : formatDistanceInput(existing.latestMaintenanceOdometerKm)}"></label><label>Service date<input name="latestMaintenanceDate" type="date" value="${existing?.latestMaintenanceDate ?? ""}"></label><label>Oil type<select name="oilType"><option value="">Not specified</option>${Object.entries(oilTypeLabels).map(([value, label]) => `<option value="${value}" ${existing?.oilType === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><p class="muted">Next service is suggested after 5,000 km from this service.</p></fieldset><label>Notes<textarea name="notes" rows="3" placeholder="Optional notes">${escapeHtml(existing?.notes ?? "")}</textarea></label><label class="toggle"><input name="tcoEnabled" type="checkbox" ${existing?.tcoEnabled ? "checked" : ""}> Include in TCO calculations</label><p class="error" data-error></p><button class="primary" type="submit">Save car</button></form>`;
+  modal.innerHTML = `<form class="form panel"><div class="form-header"><div><p class="eyebrow">${existing ? "EDIT CAR" : "NEW CAR"}</p><h2>${existing ? "Edit car" : "Add a car"}</h2></div><button type="button" class="close" aria-label="Close">×</button></div><label>Name<input name="name" required value="${escapeHtml(existing?.name ?? "")}" placeholder="e.g. Daily driver"></label><label>Type<input name="type" required value="${escapeHtml(existing?.type ?? "")}" placeholder="e.g. Toyota Corolla"></label><label>Year<input name="year" required type="number" min="1886" max="${new Date().getFullYear() + 1}" value="${existing?.year ?? new Date().getFullYear()}"></label><label>Drive type<select name="powertrain">${Object.entries(powertrainLabels).map(([value, label]) => `<option value="${value}" ${existing?.powertrain === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Current odometer (${preferences.distanceUnit})<input name="currentOdometerKm" type="number" min="0" step="any" value="${existing ? formatDistanceInput(currentOdometerKm(existing, fillUps, chargingSessions)) : 0}"></label><fieldset><legend>Latest oil service (optional)</legend><label>Service odometer (${preferences.distanceUnit})<input name="latestMaintenanceOdometerKm" type="number" min="0" step="any" value="${existing?.latestMaintenanceOdometerKm === null || existing?.latestMaintenanceOdometerKm === undefined ? "" : formatDistanceInput(existing.latestMaintenanceOdometerKm)}"></label><label>Service date<input name="latestMaintenanceDate" type="date" value="${existing?.latestMaintenanceDate ?? ""}"></label><label>Oil type<select name="oilType"><option value="">Not specified</option>${Object.entries(oilTypeLabels).map(([value, label]) => `<option value="${value}" ${existing?.oilType === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><p class="muted">Next service is suggested after 5,000 km from this service.</p></fieldset><label>Notes<textarea name="notes" rows="3" placeholder="Optional notes">${escapeHtml(existing?.notes ?? "")}</textarea></label><label class="toggle"><input name="tcoEnabled" type="checkbox" ${existing?.tcoEnabled ? "checked" : ""}> Include in TCO calculations</label><p class="error" data-error></p><button class="primary" type="submit">Save car</button></form>`;
   document.body.append(modal);
   const close = containModalFocus(modal);
   modal.querySelector<HTMLButtonElement>(".close")?.addEventListener("click", close);
@@ -391,7 +396,7 @@ function showVehicleForm(vehicleId?: string): void {
     try {
       const saved = createVehicle(input, existing?.id);
       const nextVehicles = existing ? vehicles.map((item) => item.id === existing.id ? { ...saved, createdAt: existing.createdAt } : item) : [saved, ...vehicles];
-      await commitData({ vehicles: syncVehicleOdometers(nextVehicles, fillUps), fillUps, expenses, chargingSessions, maintenanceRecords });
+      await commitData({ vehicles: syncVehicleOdometers(nextVehicles, fillUps, chargingSessions), fillUps, expenses, chargingSessions, maintenanceRecords });
       close();
       render();
       app.querySelector<HTMLHeadingElement>("h1")?.focus();
@@ -423,7 +428,7 @@ async function deleteVehicle(id: string): Promise<void> {
 
 async function deleteRecord(kind: "fill-ups" | "expenses" | "charging" | "maintenance", id: string): Promise<void> {
   const label = kind === "fill-ups" ? "fill-up" : kind === "expenses" ? "expense" : kind === "charging" ? "charging session" : "maintenance record";
-  const impact = kind === "fill-ups"
+  const impact = kind === "fill-ups" || kind === "charging"
     ? "This can change fuel economy and the car's recorded odometer."
     : kind === "expenses"
       ? "This changes the expense category and cost totals."
@@ -435,7 +440,9 @@ async function deleteRecord(kind: "fill-ups" | "expenses" | "charging" | "mainte
   const nextExpenses = kind === "expenses" ? expenses.filter((item) => item.id !== id) : expenses;
   const nextChargingSessions = kind === "charging" ? chargingSessions.filter((item) => item.id !== id) : chargingSessions;
   const nextMaintenanceRecords = kind === "maintenance" ? maintenanceRecords.filter((item) => item.id !== id) : maintenanceRecords;
-  const nextVehicles = kind === "fill-ups" ? syncVehicleOdometers(vehicles, nextFillUps) : vehicles;
+  const nextVehicles = kind === "fill-ups" || kind === "charging"
+    ? syncVehicleOdometers(vehicles, nextFillUps, nextChargingSessions)
+    : vehicles;
   try {
     await commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses, chargingSessions: nextChargingSessions, maintenanceRecords: nextMaintenanceRecords });
   } catch (error) {
@@ -466,14 +473,14 @@ function showChargingForm(id?: string, vehicleId?: string): void {
   const selectedVehicle = existing?.vehicleId ?? vehicleId;
   const options = compatibleVehicles.map((vehicle) => `<option value="${escapeHtml(vehicle.id)}" ${selectedVehicle === vehicle.id ? "selected" : ""}>${escapeHtml(vehicle.name)}</option>`).join("");
   const defaultVehicle = compatibleVehicles.find((vehicle) => vehicle.id === selectedVehicle) ?? compatibleVehicles[0];
-  showRecordForm("charging", `<label>Car<select name="vehicleId" required>${options}</select></label><label>Date<input name="date" type="date" required value="${existing?.date ?? new Date().toISOString().slice(0, 10)}"></label><label>Odometer (${preferences.distanceUnit})<input name="odometerKm" type="number" min="0" step="any" required value="${formatDistanceInput(existing?.odometerKm ?? currentOdometerKm(defaultVehicle, fillUps))}"></label><label>Energy (kWh)<input name="kWh" type="number" min="0.01" step="0.01" required value="${existing?.kWh ?? ""}"></label><label>Total paid (${preferences.currency})<input name="totalAmount" type="number" min="0" step="0.01" required value="${existing?.totalAmount ?? ""}"></label><label>Charger type<select name="chargerType">${["home", "public", "destination"].map((item) => `<option value="${item}" ${existing?.chargerType === item ? "selected" : ""}>${item[0].toUpperCase()}${item.slice(1)}</option>`).join("")}</select></label><label>Location<input name="location" value="${escapeHtml(existing?.location ?? "")}" placeholder="Optional"></label><label>Notes<textarea name="notes" rows="2">${escapeHtml(existing?.notes ?? "")}</textarea></label>`, id);
+  showRecordForm("charging", `<label>Car<select name="vehicleId" required>${options}</select></label><label>Date<input name="date" type="date" required value="${existing?.date ?? new Date().toISOString().slice(0, 10)}"></label><label>Odometer (${preferences.distanceUnit})<input name="odometerKm" type="number" min="0" step="any" required value="${formatDistanceInput(existing?.odometerKm ?? currentOdometerKm(defaultVehicle, fillUps, chargingSessions))}"></label><label>Energy (kWh)<input name="kWh" type="number" min="0.01" step="0.01" required value="${existing?.kWh ?? ""}"></label><label>Total paid (${preferences.currency})<input name="totalAmount" type="number" min="0" step="0.01" required value="${existing?.totalAmount ?? ""}"></label><label>Charger type<select name="chargerType">${["home", "public", "destination"].map((item) => `<option value="${item}" ${existing?.chargerType === item ? "selected" : ""}>${item[0].toUpperCase()}${item.slice(1)}</option>`).join("")}</select></label><label>Location<input name="location" value="${escapeHtml(existing?.location ?? "")}" placeholder="Optional"></label><label>Notes<textarea name="notes" rows="2">${escapeHtml(existing?.notes ?? "")}</textarea></label>`, id);
 }
 
 function showMaintenanceForm(id?: string, vehicleId?: string): void {
   const existing = maintenanceRecords.find((item) => item.id === id);
   const selectedVehicle = existing?.vehicleId ?? vehicleId;
   const defaultVehicle = vehicles.find((vehicle) => vehicle.id === selectedVehicle) ?? vehicles[0];
-  showRecordForm("maintenance", `<label>Car<select name="vehicleId" required>${vehicleOptions(selectedVehicle)}</select></label><label>Date<input name="date" type="date" required value="${existing?.date ?? new Date().toISOString().slice(0, 10)}"></label><label>Odometer (${preferences.distanceUnit})<input name="odometerKm" type="number" min="0" step="any" required value="${formatDistanceInput(existing?.odometerKm ?? currentOdometerKm(defaultVehicle, fillUps))}"></label><label>Category<input name="category" required value="${escapeHtml(existing?.category ?? "")}" placeholder="e.g. Oil change"></label><label>Cost (${preferences.currency})<input name="cost" type="number" min="0" step="0.01" required value="${existing?.cost ?? ""}"></label><label>Provider<input name="provider" value="${escapeHtml(existing?.provider ?? "")}" placeholder="Optional"></label><label>Notes<textarea name="notes" rows="2">${escapeHtml(existing?.notes ?? "")}</textarea></label>`, id);
+  showRecordForm("maintenance", `<label>Car<select name="vehicleId" required>${vehicleOptions(selectedVehicle)}</select></label><label>Date<input name="date" type="date" required value="${existing?.date ?? new Date().toISOString().slice(0, 10)}"></label><label>Odometer (${preferences.distanceUnit})<input name="odometerKm" type="number" min="0" step="any" required value="${formatDistanceInput(existing?.odometerKm ?? currentOdometerKm(defaultVehicle, fillUps, chargingSessions))}"></label><label>Category<input name="category" required value="${escapeHtml(existing?.category ?? "")}" placeholder="e.g. Oil change"></label><label>Cost (${preferences.currency})<input name="cost" type="number" min="0" step="0.01" required value="${existing?.cost ?? ""}"></label><label>Provider<input name="provider" value="${escapeHtml(existing?.provider ?? "")}" placeholder="Optional"></label><label>Notes<textarea name="notes" rows="2">${escapeHtml(existing?.notes ?? "")}</textarea></label>`, id);
 }
 
 function showRecordForm(kind: "fill-ups" | "expenses" | "charging" | "maintenance", fields: string, recordId?: string): void {
@@ -495,7 +502,7 @@ function showRecordForm(kind: "fill-ups" | "expenses" | "charging" | "maintenanc
       if (kind === "fill-ups") {
         const item = createFillUp({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), odometerKm: toCanonicalDistance(Number(form.get("odometerKm"))), liters: toCanonicalVolume(Number(form.get("liters"))), totalAmount: Number(form.get("totalAmount")), fullTank: form.get("fullTank") === "on", notes: String(form.get("notes") ?? "") }, recordId);
         const nextFillUps = recordId ? fillUps.map((record) => record.id === recordId ? item : record) : [item, ...fillUps];
-        await commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses, chargingSessions, maintenanceRecords });
+        await commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps, chargingSessions), fillUps: nextFillUps, expenses, chargingSessions, maintenanceRecords });
       } else if (kind === "expenses") {
         const item = createExpense({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), category: String(form.get("category")), amount: Number(form.get("amount")), notes: String(form.get("notes") ?? "") }, recordId);
         const nextExpenses = recordId ? expenses.map((record) => record.id === recordId ? item : record) : [item, ...expenses];
@@ -503,7 +510,7 @@ function showRecordForm(kind: "fill-ups" | "expenses" | "charging" | "maintenanc
       } else if (kind === "charging") {
         const item = createChargingSession({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), odometerKm: toCanonicalDistance(Number(form.get("odometerKm"))), kWh: Number(form.get("kWh")), totalAmount: Number(form.get("totalAmount")), chargerType: String(form.get("chargerType")) as ChargingSession["chargerType"], location: String(form.get("location") ?? ""), notes: String(form.get("notes") ?? "") }, recordId);
         const nextChargingSessions = recordId ? chargingSessions.map((record) => record.id === recordId ? item : record) : [item, ...chargingSessions];
-        await commitData({ vehicles, fillUps, expenses, chargingSessions: nextChargingSessions, maintenanceRecords });
+        await commitData({ vehicles: syncVehicleOdometers(vehicles, fillUps, nextChargingSessions), fillUps, expenses, chargingSessions: nextChargingSessions, maintenanceRecords });
       } else {
         const item = createMaintenanceRecord({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), odometerKm: toCanonicalDistance(Number(form.get("odometerKm"))), category: String(form.get("category")), cost: Number(form.get("cost")), provider: String(form.get("provider") ?? ""), notes: String(form.get("notes") ?? "") }, recordId);
         const nextMaintenanceRecords = recordId ? maintenanceRecords.map((record) => record.id === recordId ? item : record) : [item, ...maintenanceRecords];
@@ -579,7 +586,7 @@ function chooseRecordImport(kind: "fill-ups" | "expenses" | "charging" | "mainte
       const nextExpenses = kind === "expenses" ? [...importedExpenses, ...expenses.filter((item) => !importedExpenses.some((incoming) => incoming.id === item.id))] : expenses;
       const nextCharging = kind === "charging" ? [...importedCharging, ...chargingSessions.filter((item) => !importedCharging.some((incoming) => incoming.id === item.id))] : chargingSessions;
       const nextMaintenance = kind === "maintenance" ? [...importedMaintenance, ...maintenanceRecords.filter((item) => !importedMaintenance.some((incoming) => incoming.id === item.id))] : maintenanceRecords;
-      await commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses: nextExpenses, chargingSessions: nextCharging, maintenanceRecords: nextMaintenance });
+      await commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps, nextCharging), fillUps: nextFillUps, expenses: nextExpenses, chargingSessions: nextCharging, maintenanceRecords: nextMaintenance });
       render();
     } catch (error) { window.alert(error instanceof Error ? error.message : "The selected CSV could not be imported."); }
   };

@@ -3,12 +3,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalData } from "../src/backup";
 import { createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle } from "../src/core";
-import { loadDatabase, saveDatabase } from "../src/storage";
+import { loadDatabaseSnapshot, saveDatabase } from "../src/storage";
 // @ts-expect-error Node's runtime includes this builtin; the project does not install Node typings.
 import { readFileSync } from "node:fs";
 
 vi.mock("../src/storage", () => ({
-  loadDatabase: vi.fn(),
+  loadDatabaseSnapshot: vi.fn(),
   saveDatabase: vi.fn(),
 }));
 
@@ -55,8 +55,9 @@ function data(overrides: Partial<LocalData> = {}): LocalData {
 
 async function startApp(initial = data()): Promise<void> {
   vi.resetModules();
-  vi.mocked(loadDatabase).mockResolvedValueOnce(initial);
-  vi.mocked(saveDatabase).mockResolvedValue(undefined);
+  vi.mocked(loadDatabaseSnapshot).mockResolvedValueOnce({ data: initial, revision: 0 });
+  let nextRevision = 0;
+  vi.mocked(saveDatabase).mockImplementation(async () => ++nextRevision);
   document.body.innerHTML = '<div id="app"></div>';
   await import("../src/main");
   await vi.waitFor(() => expect(document.querySelector("#app")?.textContent).toContain("Your cars"));
@@ -108,14 +109,25 @@ describe("charging, maintenance, and fill-up UI", () => {
 
   it("adds, edits, and confirms deletion of a charging session through the shared persistence path", async () => {
     const saved = vi.mocked(saveDatabase);
-    await startApp(data({ vehicles: [plugInCar] }));
+    const maintainedPlugIn = createVehicle({
+      name: "Plug-in",
+      type: "PHEV",
+      year: 2025,
+      notes: "",
+      powertrain: "plug-in-hybrid",
+      tcoEnabled: false,
+      currentOdometerKm: 8000,
+      latestMaintenanceOdometerKm: 5000,
+      maintenanceIntervalKm: 5000,
+    }, "maintained-plug-in");
+    await startApp(data({ vehicles: [maintainedPlugIn] }));
     click('[data-tab="fill-ups"]');
     click('[data-action="add-charging"]');
 
     let form = document.querySelector<HTMLFormElement>(".modal form")!;
-    setValue(form, "vehicleId", plugInCar.id);
+    setValue(form, "vehicleId", maintainedPlugIn.id);
     setValue(form, "date", "2026-11-20");
-    setValue(form, "odometerKm", "7900");
+    setValue(form, "odometerKm", "9000");
     setValue(form, "kWh", "18.5");
     setValue(form, "totalAmount", "4.25");
     setValue(form, "chargerType", "home");
@@ -123,20 +135,33 @@ describe("charging, maintenance, and fill-up UI", () => {
     await submit(form);
 
     expect(saved).toHaveBeenCalledOnce();
+    expect(saved.mock.calls[0][1]).toBe(0);
     expect(saved.mock.calls[0][0].chargingSessions).toHaveLength(1);
+    expect(saved.mock.calls[0][0].vehicles[0].currentOdometerKm).toBe(9000);
+    click('[data-tab="cars"]');
+    expect(document.body.textContent).toContain("1,000 km remaining");
+    click('[data-tab="fill-ups"]');
     expect(document.body.textContent).toContain("18.5 kWh");
 
     click("[data-edit-charging]");
     form = document.querySelector<HTMLFormElement>(".modal form")!;
     setValue(form, "kWh", "20");
+    setValue(form, "odometerKm", "10000");
     await submit(form);
     expect(saved).toHaveBeenCalledTimes(2);
     expect(saved.mock.calls[1][0].chargingSessions[0].kWh).toBe(20);
+    expect(saved.mock.calls[1][0].vehicles[0].currentOdometerKm).toBe(10000);
+    expect(saved.mock.calls[1][1]).toBe(1);
+    click('[data-tab="cars"]');
+    expect(document.body.textContent).toContain("Maintenance due");
 
+    click('[data-tab="fill-ups"]');
     click("[data-delete-charging]");
     await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(3));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("charging session"));
     expect(saved.mock.calls[2][0].chargingSessions).toEqual([]);
+    expect(saved.mock.calls[2][0].vehicles[0].currentOdometerKm).toBe(10000);
+    expect(saved.mock.calls[2][1]).toBe(2);
   });
 
   it("adds, edits, and deletes fill-ups from the fuel tab", async () => {
@@ -305,14 +330,15 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.body.textContent).toContain("Not enough data");
   });
 
-  it("persists unit and appearance settings and can reset them", async () => {
+  it("persists unit and appearance settings and resets them without relabeling amounts", async () => {
     const stored = new Map<string, string>();
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => stored.get(key) ?? null,
       setItem: (key: string, value: string) => stored.set(key, value),
       removeItem: (key: string) => stored.delete(key),
     });
-    await startApp(data({ vehicles: [car] }));
+    await startApp(data({ vehicles: [car], currency: "CAD" }));
+    const saved = vi.mocked(saveDatabase);
     click('[data-tab="settings"]');
     const distance = document.querySelector<HTMLSelectElement>('[data-preference="distanceUnit"]')!;
     distance.value = "mi";
@@ -325,7 +351,34 @@ describe("charging, maintenance, and fill-up UI", () => {
     click('[data-action="reset-preferences"]');
     expect(stored.has("my-fuel:preferences:v1")).toBe(false);
     expect(document.querySelector<HTMLSelectElement>('[data-preference="distanceUnit"]')?.value).toBe("km");
+    expect(document.querySelector<HTMLInputElement>('[data-preference="currency"]')?.value).toBe("CAD");
+    expect(saved).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+
+  it("requires confirmation before changing currency and keeps historical amount values unchanged", async () => {
+    const saved = vi.mocked(saveDatabase);
+    const expense = createExpense({ vehicleId: car.id, date: "2026-11-20", category: "Parking", amount: 125.5, notes: "" }, "currency-expense");
+    await startApp(data({ vehicles: [car], expenses: [expense], currency: "PHP" }));
+    click('[data-tab="settings"]');
+    const currency = document.querySelector<HTMLInputElement>('[data-preference="currency"]')!;
+    const confirm = vi.mocked(window.confirm);
+    confirm.mockReturnValueOnce(false);
+    currency.value = "USD";
+    currency.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/historical amounts.*not be converted/i));
+    expect(saved).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLInputElement>('[data-preference="currency"]')?.value).toBe("PHP");
+
+    confirm.mockReturnValueOnce(true);
+    const acceptedCurrency = document.querySelector<HTMLInputElement>('[data-preference="currency"]')!;
+    acceptedCurrency.value = "USD";
+    acceptedCurrency.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(saved.mock.calls[0][0].currency).toBe("USD");
+    expect(saved.mock.calls[0][0].expenses[0].amount).toBe(125.5);
   });
 
   it("keeps every navigation tab and action control accessibly named", async () => {

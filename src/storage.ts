@@ -11,6 +11,11 @@ const LEGACY_KEYS = {
   maintenanceRecords: "my-fuel:maintenance-records:v1",
 } as const;
 
+export interface LoadedDatabase {
+  data: LocalData;
+  revision: number;
+}
+
 function parseList<T>(raw: string | null, label: string, parse: (value: unknown) => T): T[] {
   if (raw === null) return [];
   let value: unknown;
@@ -23,7 +28,7 @@ function parseList<T>(raw: string | null, label: string, parse: (value: unknown)
   return value.map(parse);
 }
 
-export async function loadDatabase(currencyFallback = DEFAULT_PREFERENCES.currency): Promise<LocalData> {
+export async function loadDatabaseSnapshot(currencyFallback = DEFAULT_PREFERENCES.currency): Promise<LoadedDatabase> {
   if (!isCurrencyCode(currencyFallback)) currencyFallback = DEFAULT_PREFERENCES.currency;
   const snapshot = await readSnapshot();
   if (snapshot.exists) {
@@ -49,8 +54,8 @@ export async function loadDatabase(currencyFallback = DEFAULT_PREFERENCES.curren
       currency,
     };
     validateLocalData(data);
-    if (needsCurrencyMigration) await writeSnapshot(data);
-    return data;
+    const revision = needsCurrencyMigration ? await writeSnapshot(data, snapshot.revision) : snapshot.revision;
+    return { data, revision };
   }
 
   const data: LocalData = {
@@ -62,16 +67,21 @@ export async function loadDatabase(currencyFallback = DEFAULT_PREFERENCES.curren
     currency: currencyFallback,
   };
   validateLocalData(data);
+  let revision = snapshot.revision;
   if (Object.values(LEGACY_KEYS).some((key) => localStorage.getItem(key) !== null)) {
-    await saveDatabase(data);
+    revision = await saveDatabase(data, snapshot.revision);
     for (const key of Object.values(LEGACY_KEYS)) localStorage.removeItem(key);
   }
-  return data;
+  return { data, revision };
 }
 
-export async function saveDatabase(data: LocalData): Promise<void> {
+export async function loadDatabase(currencyFallback = DEFAULT_PREFERENCES.currency): Promise<LocalData> {
+  return (await loadDatabaseSnapshot(currencyFallback)).data;
+}
+
+export async function saveDatabase(data: LocalData, expectedRevision?: number): Promise<number> {
   validateLocalData(data);
-  await writeSnapshot(data);
+  return writeSnapshot(data, expectedRevision);
 }
 
 export async function clearDatabase(): Promise<void> {

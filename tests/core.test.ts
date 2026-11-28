@@ -78,6 +78,15 @@ describe("vehicle domain", () => {
     expect(lifetimeMetrics(records, vehicle.id)).toMatchObject({ distanceKm: 300, liters: 30, kmPerLiter: 10 });
     expect(syncVehicleOdometers([vehicle], records)[0].currentOdometerKm).toBe(1300);
   });
+  it("derives synced odometers from fill-ups and charging without lowering manual readings", () => {
+    const vehicle = createVehicle({ name: "Electric", type: "EV", year: 2025, notes: "", powertrain: "electric", tcoEnabled: false, currentOdometerKm: 1200 }, "shared-odometer");
+    const fillUp = createFillUp({ vehicleId: vehicle.id, date: "2026-01-01", odometerKm: 1500, liters: 10, totalAmount: 20, fullTank: true, notes: "" }, "odometer-fill");
+    const charging = createChargingSession({ vehicleId: vehicle.id, date: "2026-01-02", odometerKm: 1800, kWh: 5, totalAmount: 4, chargerType: "home", location: "", notes: "" }, "odometer-charge");
+
+    expect(syncVehicleOdometers([vehicle], [fillUp], [charging])[0].currentOdometerKm).toBe(1800);
+    expect(syncVehicleOdometers([vehicle], [], [charging])[0].currentOdometerKm).toBe(1800);
+    expect(syncVehicleOdometers([{ ...vehicle, currentOdometerKm: 2000 }], [fillUp], [charging])[0].currentOdometerKm).toBe(2000);
+  });
   it("calculates consumption only across complete full-tank intervals per vehicle", () => {
     const records = [
       createFillUp({ vehicleId: "a", date: "2026-01-01", odometerKm: 1000, liters: 20, totalAmount: 100, fullTank: true, notes: "" }, "a1"),
@@ -139,6 +148,17 @@ describe("local backup", () => {
     const preview = previewJsonBackup(serializeBackup(imported), current);
     expect(preview).toMatchObject({ validCount: 1, replacementCount: 1, skippedCount: 0, invalidCount: 0, errors: [] });
     expect(mergeImportedData(current, imported).vehicles).toEqual([importedVehicle]);
+  });
+
+  it("includes imported charging readings when synchronizing vehicle odometers", () => {
+    const vehicle = createVehicle({ name: "Imported EV", type: "EV", year: 2025, notes: "", powertrain: "electric", tcoEnabled: false, currentOdometerKm: 1000 }, "imported-ev");
+    const current = { vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "PHP" };
+    const imported = {
+      ...current,
+      chargingSessions: [createChargingSession({ vehicleId: vehicle.id, date: "2026-01-01", odometerKm: 2000, kWh: 5, totalAmount: 2, chargerType: "home", location: "", notes: "" }, "imported-charge")],
+    };
+
+    expect(mergeImportedData(current, imported).vehicles[0].currentOdometerKm).toBe(2000);
   });
 
   it("rejects corrupt, wrong-version, oversized, and relationship-missing JSON candidates", () => {

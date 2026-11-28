@@ -4,7 +4,7 @@ import { indexedDB } from "fake-indexeddb";
 import FDBObjectStore from "fake-indexeddb/lib/FDBObjectStore";
 import { createChargingSession, createVehicle } from "../src/core";
 import { DEFAULT_PREFERENCES } from "../src/preferences";
-import { clearDatabase, loadDatabase, saveDatabase } from "../src/storage";
+import { clearDatabase, loadDatabase, loadDatabaseSnapshot, saveDatabase } from "../src/storage";
 
 class MemoryStorage implements Storage {
   private values = new Map<string, string>();
@@ -138,6 +138,24 @@ describe("IndexedDB database persistence", () => {
     const data = { ...emptyData, vehicles: [vehicle] };
     await saveDatabase(data);
     await expect(loadDatabase()).resolves.toEqual(data);
+  });
+
+  it("rejects a stale base revision instead of overwriting another tab's snapshot", async () => {
+    const original = { ...emptyData, vehicles: [vehicle] };
+    await saveDatabase(original);
+    const baseRevision = (await loadDatabaseSnapshot()).revision;
+    const firstWrite = { ...original, expenses: [{ id: "expense", vehicleId: vehicle.id, date: "2026-01-01", category: "Parking", amount: 10, notes: "" }] };
+    const staleWrite = { ...original, expenses: [{ id: "stale-expense", vehicleId: vehicle.id, date: "2026-01-02", category: "Parking", amount: 20, notes: "" }] };
+
+    const results = await Promise.allSettled([
+      saveDatabase(firstWrite, baseRevision),
+      saveDatabase(staleWrite, baseRevision),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    await expect(saveDatabase(original, baseRevision)).rejects.toThrow(/changed in another tab/i);
+    const savedSnapshot = await loadDatabase();
+    expect([firstWrite, staleWrite]).toContainEqual(savedSnapshot);
   });
 
   it("clears the canonical snapshot", async () => {
