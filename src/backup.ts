@@ -1,9 +1,11 @@
-import { parseExpenseRecord, parseFillUpRecord, parseVehicleRecord, type Expense, type FillUp, type Vehicle } from "./core";
+import { parseExpenseRecord, parseFillUpRecord, parseVehicleRecord, parseChargingSessionRecord, parseMaintenanceRecord, type ChargingSession, type Expense, type FillUp, type MaintenanceRecord, type Vehicle } from "./core";
 
 export interface LocalData {
   vehicles: Vehicle[];
   fillUps: FillUp[];
   expenses: Expense[];
+  chargingSessions: ChargingSession[];
+  maintenanceRecords: MaintenanceRecord[];
 }
 
 export interface BackupEnvelope {
@@ -47,13 +49,18 @@ export function parseBackup(text: string): LocalData {
     throw new Error("This is not a supported My Fuel backup.");
   }
   const { vehicles, fillUps, expenses } = value.data;
-  if (!Array.isArray(vehicles) || !Array.isArray(fillUps) || !Array.isArray(expenses)) {
-    throw new Error("Backup must contain vehicle, fill-up, and expense lists.");
+  const chargingSessions = value.data.chargingSessions === undefined ? [] : value.data.chargingSessions;
+  const maintenanceRecords = value.data.maintenanceRecords === undefined ? [] : value.data.maintenanceRecords;
+  if (!Array.isArray(vehicles) || !Array.isArray(fillUps) || !Array.isArray(expenses) ||
+      !Array.isArray(chargingSessions) || !Array.isArray(maintenanceRecords)) {
+    throw new Error("Backup must contain vehicle, fill-up, expense, charging-session, and maintenance-record lists.");
   }
   const data = {
     vehicles: vehicles.map(parseVehicleRecord),
     fillUps: fillUps.map(parseFillUpRecord),
     expenses: expenses.map(parseExpenseRecord),
+    chargingSessions: chargingSessions.map(parseChargingSessionRecord),
+    maintenanceRecords: maintenanceRecords.map(parseMaintenanceRecord),
   };
   validateLocalData(data);
   return data;
@@ -63,12 +70,25 @@ export function validateLocalData(data: LocalData): void {
   const vehicles = data.vehicles.map(parseVehicleRecord);
   const fillUps = data.fillUps.map(parseFillUpRecord);
   const expenses = data.expenses.map(parseExpenseRecord);
+  const chargingSessions = data.chargingSessions.map(parseChargingSessionRecord);
+  const maintenanceRecords = data.maintenanceRecords.map(parseMaintenanceRecord);
   assertUniqueIds(vehicles, "vehicle");
   assertUniqueIds(fillUps, "fill-up");
   assertUniqueIds(expenses, "expense");
+  assertUniqueIds(chargingSessions, "charging session");
+  assertUniqueIds(maintenanceRecords, "maintenance record");
   const vehicleIds = new Set(vehicles.map((vehicle) => vehicle.id));
   if (fillUps.some((fillUp) => !vehicleIds.has(fillUp.vehicleId)) ||
-      expenses.some((expense) => !vehicleIds.has(expense.vehicleId))) {
+      expenses.some((expense) => !vehicleIds.has(expense.vehicleId)) ||
+      chargingSessions.some((session) => !vehicleIds.has(session.vehicleId)) ||
+      maintenanceRecords.some((record) => !vehicleIds.has(record.vehicleId))) {
     throw new Error("Saved data contains records linked to a vehicle that does not exist.");
+  }
+  const vehiclesById = new Map(vehicles.map((vehicle) => [vehicle.id, vehicle]));
+  if (chargingSessions.some((session) => {
+    const powertrain = vehiclesById.get(session.vehicleId)?.powertrain;
+    return powertrain !== "plug-in-hybrid" && powertrain !== "electric";
+  })) {
+    throw new Error("Charging sessions are only valid for plug-in-hybrid or electric vehicles.");
   }
 }

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { indexedDB } from "fake-indexeddb";
 // @ts-expect-error fake-indexeddb omits declarations for this exported test helper.
 import FDBObjectStore from "fake-indexeddb/lib/FDBObjectStore";
-import { createVehicle } from "../src/core";
+import { createChargingSession, createVehicle } from "../src/core";
 import { clearDatabase, loadDatabase, saveDatabase } from "../src/storage";
 
 class MemoryStorage implements Storage {
@@ -16,7 +16,7 @@ class MemoryStorage implements Storage {
 }
 
 const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "saved");
-const emptyData = { vehicles: [], fillUps: [], expenses: [] };
+const emptyData = { vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] };
 let storage: MemoryStorage;
 
 async function resetDatabase(): Promise<void> {
@@ -38,9 +38,9 @@ beforeEach(async () => {
 describe("IndexedDB database persistence", () => {
   it("migrates existing per-entity records into one snapshot", async () => {
     storage.setItem("my-fuel:vehicles:v1", JSON.stringify([vehicle]));
-    await expect(loadDatabase()).resolves.toEqual({ vehicles: [vehicle], fillUps: [], expenses: [] });
+    await expect(loadDatabase()).resolves.toEqual({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
     expect(storage.getItem("my-fuel:vehicles:v1")).toBeNull();
-    await expect(loadDatabase()).resolves.toEqual({ vehicles: [vehicle], fillUps: [], expenses: [] });
+    await expect(loadDatabase()).resolves.toEqual({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
   });
 
   it("keeps legacy keys until the migrated snapshot succeeds", async () => {
@@ -60,10 +60,12 @@ describe("IndexedDB database persistence", () => {
     expect(storage.getItem("my-fuel:vehicles:v1")).toBeNull();
     expect(storage.getItem("my-fuel:fill-ups:v1")).toBeNull();
     expect(storage.getItem("my-fuel:expenses:v1")).toBeNull();
+    expect(storage.getItem("my-fuel:charging-sessions:v1")).toBeNull();
+    expect(storage.getItem("my-fuel:maintenance-records:v1")).toBeNull();
   });
 
   it("preserves the prior complete snapshot when a transaction fails", async () => {
-    const original = { vehicles: [vehicle], fillUps: [], expenses: [] };
+    const original = { vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] };
     await saveDatabase(original);
     const originalPut = FDBObjectStore.prototype.put;
     FDBObjectStore.prototype.put = function () { throw new Error("Storage is full."); } as typeof originalPut;
@@ -112,14 +114,22 @@ describe("IndexedDB database persistence", () => {
   });
 
   it("retains the snapshot after a restart", async () => {
-    const data = { vehicles: [vehicle], fillUps: [], expenses: [] };
+    const data = { vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] };
     await saveDatabase(data);
     await expect(loadDatabase()).resolves.toEqual(data);
   });
 
   it("clears the canonical snapshot", async () => {
-    await saveDatabase({ vehicles: [vehicle], fillUps: [], expenses: [] });
+    await saveDatabase({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
     await clearDatabase();
     await expect(loadDatabase()).resolves.toEqual(emptyData);
+  });
+
+  it("rejects incompatible charging before writing the snapshot", async () => {
+    await saveDatabase({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
+    const chargingSession = createChargingSession({ vehicleId: vehicle.id, date: "2026-01-01", odometerKm: 100, kWh: 5, totalAmount: 1.25, chargerType: "home", location: "Garage", notes: "" }, "invalid-charge");
+    await expect(saveDatabase({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [chargingSession], maintenanceRecords: [] })).rejects.toThrow(/plug-in-hybrid or electric/);
+    await expect(saveDatabase({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [{ ...chargingSession, vehicleId: "missing" }], maintenanceRecords: [] })).rejects.toThrow(/vehicle that does not exist/);
+    await expect(loadDatabase()).resolves.toMatchObject({ chargingSessions: [] });
   });
 });

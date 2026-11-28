@@ -1,6 +1,11 @@
 export type Powertrain = "combustion" | "hybrid" | "plug-in-hybrid" | "electric";
 export type OilType = "full-synthetic" | "semi-synthetic" | "conventional" | "high-mileage" | "ev-no-engine-oil" | "other";
 
+export { createChargingSession, parseChargingSessionRecord } from "./entities/charging";
+export type { ChargerType, ChargingSession } from "./entities/charging";
+export { createMaintenanceRecord, parseMaintenanceRecord } from "./entities/maintenance";
+export type { MaintenanceRecord } from "./entities/maintenance";
+
 export interface Vehicle {
   id: string;
   name: string;

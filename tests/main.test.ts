@@ -8,7 +8,7 @@ vi.mock("../src/storage", () => ({
   saveDatabase: vi.fn(),
 }));
 
-const emptyData: LocalData = { vehicles: [], fillUps: [], expenses: [] };
+const emptyData: LocalData = { vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] };
 
 describe("application startup and persistence", () => {
   let markup: string;
