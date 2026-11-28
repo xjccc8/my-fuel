@@ -1,22 +1,17 @@
 import "./styles.css";
 import { parseBackup, serializeBackup, type LocalData } from "./backup";
-import { averageConsumption, costsForMonth, createExpense, createFillUp, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, lifetimeMetrics, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, totalCost, type Expense, type FillUp, type Powertrain, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
+import { averageConsumption, costsForMonth, createExpense, createFillUp, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, lifetimeMetrics, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, totalCost, type Expense, type FillUp, type Powertrain, type Vehicle, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
 import { loadDatabase, saveDatabase } from "./storage";
 
 type Tab = "fill-ups" | "expenses" | "stats" | "cars" | "settings";
 let activeTab: Tab = "cars";
-const storedData = loadDatabase();
-let fillUps = storedData.fillUps;
-let expenses = storedData.expenses;
-const storedVehicles = storedData.vehicles;
-let vehicles = syncVehicleOdometers(storedVehicles, fillUps);
-if (vehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) {
-  saveDatabase({ vehicles, fillUps, expenses });
-}
+let fillUps: FillUp[] = [];
+let expenses: Expense[] = [];
+let vehicles: Vehicle[] = [];
 const filters: Record<"fill-ups" | "expenses", string> = { "fill-ups": "", expenses: "" };
 
-function commitData(data: LocalData): void {
-  saveDatabase(data);
+async function commitData(data: LocalData): Promise<void> {
+  await saveDatabase(data);
   vehicles = data.vehicles;
   fillUps = data.fillUps;
   expenses = data.expenses;
@@ -25,6 +20,22 @@ function commitData(data: LocalData): void {
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Application root is missing.");
 const app = root;
+
+async function initialize(): Promise<void> {
+  try {
+    const storedData = await loadDatabase();
+    fillUps = storedData.fillUps;
+    expenses = storedData.expenses;
+    const storedVehicles = storedData.vehicles;
+    vehicles = syncVehicleOdometers(storedVehicles, fillUps);
+    if (vehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) {
+      await saveDatabase({ vehicles, fillUps, expenses });
+    }
+    render();
+  } catch (error) {
+    app.innerHTML = `<main class="shell"><section class="content"><div class="empty"><h2>Unable to load your local data</h2><p>${escapeHtml(error instanceof Error ? error.message : "The saved database could not be opened.")}</p></div></section></main>`;
+  }
+}
 
 function download(filename: string, content: string, type: string): void {
   const link = document.createElement("a");
@@ -102,7 +113,7 @@ function showVehicleForm(vehicleId?: string): void {
   modal.innerHTML = `<form class="form panel"><div class="form-header"><div><p class="eyebrow">${existing ? "EDIT CAR" : "NEW CAR"}</p><h2>${existing ? "Edit car" : "Add a car"}</h2></div><button type="button" class="close" aria-label="Close">×</button></div><label>Name<input name="name" required value="${escapeHtml(existing?.name ?? "")}" placeholder="e.g. Daily driver"></label><label>Type<input name="type" required value="${escapeHtml(existing?.type ?? "")}" placeholder="e.g. Toyota Corolla"></label><label>Year<input name="year" required type="number" min="1886" max="${new Date().getFullYear() + 1}" value="${existing?.year ?? new Date().getFullYear()}"></label><label>Drive type<select name="powertrain">${Object.entries(powertrainLabels).map(([value, label]) => `<option value="${value}" ${existing?.powertrain === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Current odometer (km)<input name="currentOdometerKm" type="number" min="0" step="1" value="${existing ? currentOdometerKm(existing, fillUps) : 0}"></label><fieldset><legend>Latest oil service (optional)</legend><label>Service odometer (km)<input name="latestMaintenanceOdometerKm" type="number" min="0" step="1" value="${existing?.latestMaintenanceOdometerKm ?? ""}"></label><label>Service date<input name="latestMaintenanceDate" type="date" value="${existing?.latestMaintenanceDate ?? ""}"></label><label>Oil type<select name="oilType"><option value="">Not specified</option>${Object.entries(oilTypeLabels).map(([value, label]) => `<option value="${value}" ${existing?.oilType === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><p class="muted">Next service is suggested after 5,000 km from this service.</p></fieldset><label>Notes<textarea name="notes" rows="3" placeholder="Optional notes">${escapeHtml(existing?.notes ?? "")}</textarea></label><label class="toggle"><input name="tcoEnabled" type="checkbox" ${existing?.tcoEnabled ? "checked" : ""}> Include in TCO calculations</label><p class="error" data-error></p><button class="primary" type="submit">Save car</button></form>`;
   document.body.append(modal);
   modal.querySelector<HTMLButtonElement>(".close")?.addEventListener("click", () => modal.remove());
-  modal.querySelector("form")?.addEventListener("submit", (event) => {
+  modal.querySelector("form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget as HTMLFormElement);
     const maintenanceKm = String(form.get("latestMaintenanceOdometerKm") ?? "");
@@ -111,18 +122,18 @@ function showVehicleForm(vehicleId?: string): void {
     try {
       const saved = createVehicle(input, existing?.id);
       const nextVehicles = existing ? vehicles.map((item) => item.id === existing.id ? { ...saved, createdAt: existing.createdAt } : item) : [saved, ...vehicles];
-      commitData({ vehicles: syncVehicleOdometers(nextVehicles, fillUps), fillUps, expenses });
+      await commitData({ vehicles: syncVehicleOdometers(nextVehicles, fillUps), fillUps, expenses });
       modal.remove();
       render();
     } catch (error) { modal.querySelector<HTMLElement>("[data-error]")!.textContent = error instanceof Error ? error.message : "Unable to save car."; }
   });
 }
 
-function deleteVehicle(id: string): void {
+async function deleteVehicle(id: string): Promise<void> {
   const vehicle = vehicles.find((item) => item.id === id);
   if (!vehicle || !window.confirm(`Delete "${vehicle.name}"? This only removes the local record.`)) return;
   try {
-    commitData({
+    await commitData({
       vehicles: vehicles.filter((item) => item.id !== id),
       fillUps: fillUps.filter((item) => item.vehicleId !== id),
       expenses: expenses.filter((item) => item.vehicleId !== id),
@@ -134,14 +145,14 @@ function deleteVehicle(id: string): void {
   render();
 }
 
-function deleteRecord(kind: "fill-ups" | "expenses", id: string): void {
+async function deleteRecord(kind: "fill-ups" | "expenses", id: string): Promise<void> {
   const label = kind === "fill-ups" ? "fill-up" : "expense";
   if (!window.confirm(`Delete this ${label}? This only removes the local record.`)) return;
   const nextFillUps = kind === "fill-ups" ? fillUps.filter((item) => item.id !== id) : fillUps;
   const nextExpenses = kind === "expenses" ? expenses.filter((item) => item.id !== id) : expenses;
   const nextVehicles = kind === "fill-ups" ? syncVehicleOdometers(vehicles, nextFillUps) : vehicles;
   try {
-    commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
+    await commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
   } catch (error) {
     window.alert(error instanceof Error ? error.message : "The record could not be deleted.");
     return;
@@ -169,18 +180,18 @@ function showRecordForm(kind: "fill-ups" | "expenses", fields: string, recordId?
   modal.innerHTML = `<form class="form panel"><div class="form-header"><div><p class="eyebrow">${kind === "fill-ups" ? "NEW FILL-UP" : "NEW EXPENSE"}</p><h2>Add ${kind === "fill-ups" ? "fill-up" : "expense"}</h2></div><button type="button" class="close" aria-label="Close">×</button></div>${fields}<p class="error" data-error></p><button class="primary" type="submit">Save ${kind === "fill-ups" ? "fill-up" : "expense"}</button></form>`;
   document.body.append(modal);
   modal.querySelector<HTMLButtonElement>(".close")?.addEventListener("click", () => modal.remove());
-  modal.querySelector("form")?.addEventListener("submit", (event) => {
+  modal.querySelector("form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget as HTMLFormElement);
     try {
       if (kind === "fill-ups") {
         const item = createFillUp({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), odometerKm: Number(form.get("odometerKm")), liters: Number(form.get("liters")), totalAmount: Number(form.get("totalAmount")), fullTank: form.get("fullTank") === "on", notes: String(form.get("notes") ?? "") }, recordId);
         const nextFillUps = recordId ? fillUps.map((record) => record.id === recordId ? item : record) : [item, ...fillUps];
-        commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses });
+        await commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses });
       } else {
         const item = createExpense({ vehicleId: String(form.get("vehicleId")), date: String(form.get("date")), category: String(form.get("category")), amount: Number(form.get("amount")), notes: String(form.get("notes") ?? "") }, recordId);
         const nextExpenses = recordId ? expenses.map((record) => record.id === recordId ? item : record) : [item, ...expenses];
-        commitData({ vehicles, fillUps, expenses: nextExpenses });
+        await commitData({ vehicles, fillUps, expenses: nextExpenses });
       }
       modal.remove(); render();
     } catch (error) { modal.querySelector<HTMLElement>("[data-error]")!.textContent = error instanceof Error ? error.message : "Unable to save record."; }
@@ -199,7 +210,7 @@ function chooseImport(format: "json" | "csv"): void {
       if (format === "csv") {
         const importedVehicles = vehiclesFromCsv(text);
         const nextVehicles = [...importedVehicles, ...vehicles.filter((existing) => !importedVehicles.some((item) => item.id === existing.id))];
-        commitData({ vehicles: nextVehicles, fillUps, expenses });
+        await commitData({ vehicles: nextVehicles, fillUps, expenses });
       } else {
         const imported = parseBackup(text);
         const nextFillUps = [...imported.fillUps, ...fillUps.filter((existing) => !imported.fillUps.some((item) => item.id === existing.id))];
@@ -208,9 +219,9 @@ function chooseImport(format: "json" | "csv"): void {
           [...imported.vehicles, ...vehicles.filter((existing) => !imported.vehicles.some((item) => item.id === existing.id))],
           nextFillUps,
         );
-        commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
+        await commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
       }
-      render();
+      void initialize();
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "The selected file could not be imported.");
     }
