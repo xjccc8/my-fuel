@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { averageConsumption, costsForMonth, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, encodeCsvCell, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, lifetimeMetrics, maintenanceStatus, parseChargingSessionRecord, parseMaintenanceRecord, syncVehicleOdometers, totalCost, validateVehicle, vehiclesFromCsv, vehiclesToCsv } from "../src/core";
 import { parseBackup, serializeBackup } from "../src/backup";
+import { DEFAULT_PREFERENCES, loadPreferences, parsePreferences, resetPreferences, savePreferences, validatePreferences } from "../src/preferences";
+import { convertDistance, convertEfficiency, convertEnergyEfficiency, convertVolume, deriveAnalytics } from "../src/analytics";
 
 describe("vehicle domain", () => {
   it("requires a name and type", () => {
@@ -104,6 +106,89 @@ describe("local backup", () => {
     const maintenanceRecord = createMaintenanceRecord({ vehicleId: vehicle.id, date: "2026-01-04", odometerKm: 102, category: "Repair", cost: 30, provider: "Local shop", notes: "" }, "backup-maintenance");
     const data = { vehicles: [vehicle], fillUps: [fillUp], expenses: [expense], chargingSessions: [chargingSession], maintenanceRecords: [maintenanceRecord] };
     expect(parseBackup(serializeBackup(data))).toEqual(data);
+  });
+
+  describe("preferences and analytics", () => {
+    it("validates and defaults persisted preferences", () => {
+      expect(parsePreferences({ theme: "dark", distanceUnit: "mi", volumeUnit: "gal", efficiencyUnit: "mpg", energyUnit: "miKwh", currency: "CAD" }))
+        .toEqual({ theme: "dark", distanceUnit: "mi", volumeUnit: "gal", efficiencyUnit: "mpg", energyUnit: "miKwh", currency: "CAD" });
+      expect(validatePreferences({ ...DEFAULT_PREFERENCES, theme: "sepia", currency: "ZZZ" })).toEqual([
+        "Theme is invalid.",
+        "Currency must be a three-letter ISO 4217 code.",
+      ]);
+    });
+
+    it("persists preferences locally and resets them to defaults", () => {
+      const values = new Map<string, string>();
+      const storage = {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      };
+      const changed = { ...DEFAULT_PREFERENCES, theme: "light" as const, distanceUnit: "mi" as const };
+      expect(savePreferences(changed, storage)).toEqual(changed);
+      expect(loadPreferences(storage)).toEqual(changed);
+      expect(resetPreferences(storage)).toEqual(DEFAULT_PREFERENCES);
+      expect(loadPreferences(storage)).toEqual(DEFAULT_PREFERENCES);
+    });
+
+    it("converts canonical units without changing stored values", () => {
+      expect(convertDistance(100, "mi")).toBeCloseTo(62.1371, 3);
+      expect(convertVolume(10, "gal")).toBeCloseTo(2.64172, 3);
+      expect(convertEfficiency(8, "kmL")).toBe(12.5);
+      expect(convertEfficiency(8, "mpg")).toBeCloseTo(29.4018, 3);
+      expect(convertEnergyEfficiency(18, "miKwh")).toBeCloseTo(3.451, 2);
+    });
+
+    it("derives complete interval kWh/100 km and cost per distance", () => {
+      const vehicle = createVehicle({ name: "EV", type: "Hatchback", year: 2025, notes: "", powertrain: "electric", tcoEnabled: true }, "analytics-ev");
+      const data = {
+        vehicles: [vehicle],
+        fillUps: [],
+        expenses: [],
+        chargingSessions: [
+          createChargingSession({ vehicleId: vehicle.id, date: "2026-02-01", odometerKm: 1000, kWh: 20, totalAmount: 8, chargerType: "home", location: "", notes: "" }, "charge-a"),
+          createChargingSession({ vehicleId: vehicle.id, date: "2026-02-10", odometerKm: 1200, kWh: 36, totalAmount: 14.4, chargerType: "home", location: "", notes: "" }, "charge-b"),
+        ],
+        maintenanceRecords: [],
+      };
+      const summary = deriveAnalytics(data, DEFAULT_PREFERENCES);
+      expect(summary.energyEfficiencyKwhPer100Km).toBe(18);
+      expect(summary.costPerKm).toBeCloseTo(0.112, 5);
+      expect(summary.tcoEstimate).toBeCloseTo(0.112, 5);
+    });
+
+    it("groups trends by record calendar month and excludes incomplete intervals", () => {
+      const vehicle = createVehicle({ name: "Hybrid", type: "Wagon", year: 2025, notes: "", powertrain: "plug-in-hybrid", tcoEnabled: true }, "analytics-hybrid");
+      const fillUps = [
+        createFillUp({ vehicleId: vehicle.id, date: "2026-01-31", odometerKm: 1000, liters: 20, totalAmount: 40, fullTank: true, notes: "" }, "fuel-a"),
+        createFillUp({ vehicleId: vehicle.id, date: "2026-02-01", odometerKm: 1200, liters: 16, totalAmount: 32, fullTank: true, notes: "" }, "fuel-b"),
+        createFillUp({ vehicleId: vehicle.id, date: "2026-03-01", odometerKm: 1400, liters: 15, totalAmount: 30, fullTank: false, notes: "" }, "fuel-c"),
+      ];
+      const feb = createExpense({ vehicleId: vehicle.id, date: "2026-02-28", category: "Repair", amount: 25, notes: "" }, "expense-feb");
+      const summary = deriveAnalytics({ vehicles: [vehicle], fillUps, expenses: [feb], chargingSessions: [], maintenanceRecords: [] }, DEFAULT_PREFERENCES, new Date("2026-03-15T12:00:00"));
+      expect(summary.monthlyTrend.map(({ month }) => month)).toEqual(["2026-01", "2026-02", "2026-03"]);
+      expect(summary.monthlyTrend.map(({ total }) => total)).toEqual([40, 57, 30]);
+      expect(summary.fuelEfficiencyL100Km).toBe(8);
+    });
+
+    it("withholds amounts when the database currency is unavailable or inconsistent", () => {
+      const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: true }, "analytics-car");
+      const expense = createExpense({ vehicleId: vehicle.id, date: "2026-02-01", category: "Repair", amount: 20, notes: "" }, "analytics-cost");
+      const data = { vehicles: [vehicle], fillUps: [], expenses: [expense], chargingSessions: [], maintenanceRecords: [] };
+      expect(deriveAnalytics(data, { ...DEFAULT_PREFERENCES, currency: "" })).toMatchObject({
+        totalCost: null,
+        currencyNotice: expect.any(String),
+      });
+      expect(deriveAnalytics({ ...data, currency: null }, DEFAULT_PREFERENCES)).toMatchObject({
+        totalCost: null,
+        currencyNotice: expect.any(String),
+      });
+      expect(deriveAnalytics({ ...data, currency: "EUR" }, { ...DEFAULT_PREFERENCES, currency: "USD" })).toMatchObject({
+        totalCost: null,
+        currencyNotice: expect.any(String),
+      });
+    });
   });
   it("restores older backups without the newer entity lists", () => {
     const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "older-backup-car");

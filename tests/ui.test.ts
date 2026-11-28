@@ -290,4 +290,37 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.body.textContent).toContain("₱50.00");
     expect(document.body.textContent).not.toContain("₱100.00");
   });
+
+  it("renders analytics sections and data-sufficiency guidance", async () => {
+    await startApp(data({ vehicles: [car] }));
+    click('[data-tab="stats"]');
+    expect(document.body.textContent).toContain("Monthly cost trend");
+    expect(document.body.textContent).toContain("Spend by category");
+    expect(document.body.textContent).toContain("Vehicle comparison");
+    expect(document.body.textContent).toContain("Total cost of ownership");
+    expect(document.body.textContent).toContain("Not enough data");
+  });
+
+  it("persists unit and appearance settings and can reset them", async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    });
+    await startApp(data({ vehicles: [car] }));
+    click('[data-tab="settings"]');
+    const distance = document.querySelector<HTMLSelectElement>('[data-preference="distanceUnit"]')!;
+    distance.value = "mi";
+    distance.dispatchEvent(new Event("change", { bubbles: true }));
+    const theme = document.querySelector<HTMLSelectElement>('[data-preference="theme"]')!;
+    theme.value = "light";
+    theme.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(stored.get("my-fuel:preferences:v1")).toContain('"distanceUnit":"mi"');
+    click('[data-action="reset-preferences"]');
+    expect(stored.has("my-fuel:preferences:v1")).toBe(false);
+    expect(document.querySelector<HTMLSelectElement>('[data-preference="distanceUnit"]')?.value).toBe("km");
+    vi.unstubAllGlobals();
+  });
 });

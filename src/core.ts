@@ -5,6 +5,8 @@ export { createChargingSession, parseChargingSessionRecord } from "./entities/ch
 export type { ChargerType, ChargingSession } from "./entities/charging";
 export { createMaintenanceRecord, parseMaintenanceRecord } from "./entities/maintenance";
 export type { MaintenanceRecord } from "./entities/maintenance";
+export { DEFAULT_PREFERENCES, loadPreferences, parsePreferences, resetPreferences, savePreferences, validatePreferences } from "./preferences";
+export type { Preferences } from "./preferences";
 
 export interface Vehicle {
   id: string;
