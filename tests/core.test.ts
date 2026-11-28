@@ -104,7 +104,7 @@ describe("local backup", () => {
     const expense = createExpense({ vehicleId: vehicle.id, date: "2026-01-02", category: "Repair", amount: 25, notes: "" }, "backup-expense");
     const chargingSession = createChargingSession({ vehicleId: vehicle.id, date: "2026-01-03", odometerKm: 101, kWh: 5, totalAmount: 1.25, chargerType: "home", location: "Garage", notes: "" }, "backup-charging");
     const maintenanceRecord = createMaintenanceRecord({ vehicleId: vehicle.id, date: "2026-01-04", odometerKm: 102, category: "Repair", cost: 30, provider: "Local shop", notes: "" }, "backup-maintenance");
-    const data = { vehicles: [vehicle], fillUps: [fillUp], expenses: [expense], chargingSessions: [chargingSession], maintenanceRecords: [maintenanceRecord] };
+    const data = { vehicles: [vehicle], fillUps: [fillUp], expenses: [expense], chargingSessions: [chargingSession], maintenanceRecords: [maintenanceRecord], currency: DEFAULT_PREFERENCES.currency };
     expect(parseBackup(serializeBackup(data))).toEqual(data);
   });
 
@@ -151,11 +151,53 @@ describe("local backup", () => {
           createChargingSession({ vehicleId: vehicle.id, date: "2026-02-10", odometerKm: 1200, kWh: 36, totalAmount: 14.4, chargerType: "home", location: "", notes: "" }, "charge-b"),
         ],
         maintenanceRecords: [],
+        currency: DEFAULT_PREFERENCES.currency,
       };
       const summary = deriveAnalytics(data, DEFAULT_PREFERENCES);
       expect(summary.energyEfficiencyKwhPer100Km).toBe(18);
       expect(summary.costPerKm).toBeCloseTo(0.112, 5);
       expect(summary.tcoEstimate).toBeCloseTo(0.112, 5);
+    });
+
+    it("preserves database currency through backup and legacy backup migration", () => {
+      const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "currency-car");
+      const data = { vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "CAD" };
+      expect(parseBackup(serializeBackup(data))).toEqual(data);
+
+      const legacyBackup = {
+        format: "my-fuel-backup",
+        schemaVersion: 1,
+        exportedAt: "2026-01-01T00:00:00.000Z",
+        data: { vehicles: [vehicle], fillUps: [], expenses: [] },
+      };
+      expect(parseBackup(JSON.stringify(legacyBackup)).currency).toBe(DEFAULT_PREFERENCES.currency);
+    });
+
+    it("does not combine plug-in-hybrid fuel and charging intervals for cost or TCO distance", () => {
+      const vehicle = createVehicle({ name: "Plug-in", type: "Wagon", year: 2025, notes: "", powertrain: "plug-in-hybrid", tcoEnabled: true }, "analytics-phev");
+      const fillUps = [
+        createFillUp({ vehicleId: vehicle.id, date: "2026-01-01", odometerKm: 1000, liters: 20, totalAmount: 40, fullTank: true, notes: "" }, "phev-fuel-a"),
+        createFillUp({ vehicleId: vehicle.id, date: "2026-01-10", odometerKm: 1200, liters: 16, totalAmount: 32, fullTank: true, notes: "" }, "phev-fuel-b"),
+      ];
+      const chargingSessions = [
+        createChargingSession({ vehicleId: vehicle.id, date: "2026-01-02", odometerKm: 1010, kWh: 10, totalAmount: 5, chargerType: "home", location: "", notes: "" }, "phev-charge-a"),
+        createChargingSession({ vehicleId: vehicle.id, date: "2026-01-12", odometerKm: 1250, kWh: 24, totalAmount: 12, chargerType: "home", location: "", notes: "" }, "phev-charge-b"),
+      ];
+      const summary = deriveAnalytics({
+        vehicles: [vehicle],
+        fillUps,
+        expenses: [],
+        chargingSessions,
+        maintenanceRecords: [],
+        currency: DEFAULT_PREFERENCES.currency,
+      }, DEFAULT_PREFERENCES);
+
+      expect(summary.fuelEfficiencyL100Km).toBe(8);
+      expect(summary.energyEfficiencyKwhPer100Km).toBe(10);
+      expect(summary.distanceKm).toBeNull();
+      expect(summary.costPerKm).toBeNull();
+      expect(summary.tcoEstimate).toBeNull();
+      expect(summary.vehicleComparison[0]).toMatchObject({ distanceKm: null, costPerKm: null });
     });
 
     it("groups trends by record calendar month and excludes incomplete intervals", () => {
@@ -166,7 +208,7 @@ describe("local backup", () => {
         createFillUp({ vehicleId: vehicle.id, date: "2026-03-01", odometerKm: 1400, liters: 15, totalAmount: 30, fullTank: false, notes: "" }, "fuel-c"),
       ];
       const feb = createExpense({ vehicleId: vehicle.id, date: "2026-02-28", category: "Repair", amount: 25, notes: "" }, "expense-feb");
-      const summary = deriveAnalytics({ vehicles: [vehicle], fillUps, expenses: [feb], chargingSessions: [], maintenanceRecords: [] }, DEFAULT_PREFERENCES, new Date("2026-03-15T12:00:00"));
+      const summary = deriveAnalytics({ vehicles: [vehicle], fillUps, expenses: [feb], chargingSessions: [], maintenanceRecords: [], currency: DEFAULT_PREFERENCES.currency }, DEFAULT_PREFERENCES, new Date("2026-03-15T12:00:00"));
       expect(summary.monthlyTrend.map(({ month }) => month)).toEqual(["2026-01", "2026-02", "2026-03"]);
       expect(summary.monthlyTrend.map(({ total }) => total)).toEqual([40, 57, 30]);
       expect(summary.fuelEfficiencyL100Km).toBe(8);
@@ -175,12 +217,12 @@ describe("local backup", () => {
     it("withholds amounts when the database currency is unavailable or inconsistent", () => {
       const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: true }, "analytics-car");
       const expense = createExpense({ vehicleId: vehicle.id, date: "2026-02-01", category: "Repair", amount: 20, notes: "" }, "analytics-cost");
-      const data = { vehicles: [vehicle], fillUps: [], expenses: [expense], chargingSessions: [], maintenanceRecords: [] };
+      const data = { vehicles: [vehicle], fillUps: [], expenses: [expense], chargingSessions: [], maintenanceRecords: [], currency: DEFAULT_PREFERENCES.currency };
       expect(deriveAnalytics(data, { ...DEFAULT_PREFERENCES, currency: "" })).toMatchObject({
         totalCost: null,
         currencyNotice: expect.any(String),
       });
-      expect(deriveAnalytics({ ...data, currency: null }, DEFAULT_PREFERENCES)).toMatchObject({
+      expect(deriveAnalytics({ ...data, currency: "ZZZ" }, DEFAULT_PREFERENCES)).toMatchObject({
         totalCost: null,
         currencyNotice: expect.any(String),
       });
@@ -193,7 +235,7 @@ describe("local backup", () => {
   it("restores older backups without the newer entity lists", () => {
     const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "older-backup-car");
     const backup = { format: "my-fuel-backup", schemaVersion: 1, exportedAt: "2026-01-01T00:00:00.000Z", data: { vehicles: [vehicle], fillUps: [], expenses: [] } };
-    expect(parseBackup(JSON.stringify(backup))).toEqual({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
+    expect(parseBackup(JSON.stringify(backup))).toEqual({ vehicles: [vehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: DEFAULT_PREFERENCES.currency });
   });
   it("rejects incomplete backups, duplicate IDs, and missing vehicle references", () => {
     expect(() => parseBackup('{"format":"my-fuel-backup","schemaVersion":1,"exportedAt":"2026-01-01T00:00:00.000Z","data":{"vehicles":[]}}')).toThrow(/must contain/);
@@ -207,7 +249,7 @@ describe("local backup", () => {
     const combustionVehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "combustion-car");
     const chargingSession = createChargingSession({ vehicleId: combustionVehicle.id, date: "2026-01-03", odometerKm: 101, kWh: 5, totalAmount: 1.25, chargerType: "home", location: "Garage", notes: "" }, "charge");
     const maintenanceRecord = createMaintenanceRecord({ vehicleId: combustionVehicle.id, date: "2026-01-04", odometerKm: 102, category: "Repair", cost: 30, provider: "Local shop", notes: "" }, "service");
-    const base = { vehicles: [combustionVehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [maintenanceRecord] };
+    const base = { vehicles: [combustionVehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [maintenanceRecord], currency: DEFAULT_PREFERENCES.currency };
     expect(() => parseBackup(serializeBackup({ ...base, chargingSessions: [chargingSession, chargingSession] }))).toThrow(/duplicate charging session IDs/);
     expect(() => parseBackup(serializeBackup({ ...base, maintenanceRecords: [maintenanceRecord, maintenanceRecord] }))).toThrow(/duplicate maintenance record IDs/);
     expect(() => parseBackup(serializeBackup({ ...base, chargingSessions: [{ ...chargingSession, vehicleId: "missing" }] }))).toThrow(/vehicle that does not exist/);

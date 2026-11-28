@@ -1,4 +1,5 @@
 import { parseExpenseRecord, parseFillUpRecord, parseVehicleRecord, parseChargingSessionRecord, parseMaintenanceRecord, type ChargingSession, type Expense, type FillUp, type MaintenanceRecord, type Vehicle } from "./core";
+import { DEFAULT_PREFERENCES, isCurrencyCode } from "./preferences";
 
 export interface LocalData {
   vehicles: Vehicle[];
@@ -6,6 +7,7 @@ export interface LocalData {
   expenses: Expense[];
   chargingSessions: ChargingSession[];
   maintenanceRecords: MaintenanceRecord[];
+  currency: string;
 }
 
 export interface BackupEnvelope {
@@ -51,22 +53,26 @@ export function parseBackup(text: string): LocalData {
   const { vehicles, fillUps, expenses } = value.data;
   const chargingSessions = value.data.chargingSessions === undefined ? [] : value.data.chargingSessions;
   const maintenanceRecords = value.data.maintenanceRecords === undefined ? [] : value.data.maintenanceRecords;
+  const currency = value.data.currency === undefined ? DEFAULT_PREFERENCES.currency : value.data.currency;
   if (!Array.isArray(vehicles) || !Array.isArray(fillUps) || !Array.isArray(expenses) ||
       !Array.isArray(chargingSessions) || !Array.isArray(maintenanceRecords)) {
     throw new Error("Backup must contain vehicle, fill-up, expense, charging-session, and maintenance-record lists.");
   }
+  if (!isCurrencyCode(currency)) throw new Error("Backup database currency is invalid.");
   const data = {
     vehicles: vehicles.map(parseVehicleRecord),
     fillUps: fillUps.map(parseFillUpRecord),
     expenses: expenses.map(parseExpenseRecord),
     chargingSessions: chargingSessions.map(parseChargingSessionRecord),
     maintenanceRecords: maintenanceRecords.map(parseMaintenanceRecord),
+    currency,
   };
   validateLocalData(data);
   return data;
 }
 
 export function validateLocalData(data: LocalData): void {
+  if (!isCurrencyCode(data.currency)) throw new Error("Saved database currency is invalid.");
   const vehicles = data.vehicles.map(parseVehicleRecord);
   const fillUps = data.fillUps.map(parseFillUpRecord);
   const expenses = data.expenses.map(parseExpenseRecord);

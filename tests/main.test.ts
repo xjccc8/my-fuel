@@ -8,12 +8,13 @@ vi.mock("../src/storage", () => ({
   saveDatabase: vi.fn(),
 }));
 
-const emptyData: LocalData = { vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] };
+const emptyData: LocalData = { vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "PHP" };
 
 describe("application startup and persistence", () => {
   let markup: string;
   let renderCount: number;
   let recordImportHandler: (() => void) | undefined;
+  let backupImportHandler: (() => void) | undefined;
   let importInput: {
     files: { text: () => Promise<string> }[] | null;
     onchange: (() => Promise<void>) | null;
@@ -28,6 +29,7 @@ describe("application startup and persistence", () => {
     markup = "";
     renderCount = 0;
     recordImportHandler = undefined;
+    backupImportHandler = undefined;
     importInput = undefined;
     alertMessage = undefined;
 
@@ -40,11 +42,15 @@ describe("application startup and persistence", () => {
         return markup;
       },
       querySelectorAll: (selector: string) => {
-        if (selector !== "[data-action=import-records]") return [];
-        return [{
+        if (selector === "[data-action=import-records]") return [{
           dataset: { recordType: "expenses" },
           addEventListener: (_type: string, handler: () => void) => { recordImportHandler = handler; },
         }];
+        if (selector === "[data-action=import]") return [{
+          dataset: { format: "json" },
+          addEventListener: (_type: string, handler: () => void) => { backupImportHandler = handler; },
+        }];
+        return [];
       },
       querySelector: () => null,
     } as unknown as HTMLDivElement;
@@ -98,5 +104,24 @@ describe("application startup and persistence", () => {
     expect(alertMessage).toContain("Disk is unavailable.");
     expect(renderCount).toBe(rendersBeforeImport);
     expect(markup).toBe(markupBeforeImport);
+  });
+
+  it("restores the database currency from an imported backup", async () => {
+    vi.mocked(loadDatabase).mockResolvedValueOnce(emptyData);
+    await import("../src/main");
+    await vi.waitFor(() => expect(markup).toContain("Your cars"));
+
+    backupImportHandler?.();
+    importInput!.files = [{
+      text: async () => JSON.stringify({
+        format: "my-fuel-backup",
+        schemaVersion: 1,
+        exportedAt: "2026-01-01T00:00:00.000Z",
+        data: { vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "CAD" },
+      }),
+    }];
+    await importInput!.onchange!();
+
+    expect(saveDatabase).toHaveBeenCalledWith({ ...emptyData, currency: "CAD" });
   });
 });

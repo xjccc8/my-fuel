@@ -46,6 +46,7 @@ function data(overrides: Partial<LocalData> = {}): LocalData {
     expenses: [],
     chargingSessions: [],
     maintenanceRecords: [],
+    currency: "PHP",
     ...overrides,
   };
 }

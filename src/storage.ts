@@ -1,5 +1,6 @@
 import { parseExpenseRecord, parseFillUpRecord, parseVehicleRecord, parseChargingSessionRecord, parseMaintenanceRecord, type ChargingSession, type Expense, type FillUp, type MaintenanceRecord, type Vehicle } from "./core";
 import { validateLocalData, type LocalData } from "./backup";
+import { DEFAULT_PREFERENCES, isCurrencyCode } from "./preferences";
 import { deleteSnapshot, readSnapshot, writeSnapshot } from "./persistence/indexeddb";
 
 const LEGACY_KEYS = {
@@ -22,7 +23,8 @@ function parseList<T>(raw: string | null, label: string, parse: (value: unknown)
   return value.map(parse);
 }
 
-export async function loadDatabase(): Promise<LocalData> {
+export async function loadDatabase(currencyFallback = DEFAULT_PREFERENCES.currency): Promise<LocalData> {
+  if (!isCurrencyCode(currencyFallback)) currencyFallback = DEFAULT_PREFERENCES.currency;
   const snapshot = await readSnapshot();
   if (snapshot.exists) {
     const value = snapshot.value;
@@ -34,15 +36,20 @@ export async function loadDatabase(): Promise<LocalData> {
         ((value as Record<string, unknown>).maintenanceRecords !== undefined && !Array.isArray((value as Record<string, unknown>).maintenanceRecords))) {
       throw new Error("Saved local data is incomplete. Exported backups are not affected.");
     }
-    const stored = value as { vehicles: unknown[]; fillUps: unknown[]; expenses: unknown[]; chargingSessions?: unknown[]; maintenanceRecords?: unknown[] };
+    const stored = value as { vehicles: unknown[]; fillUps: unknown[]; expenses: unknown[]; chargingSessions?: unknown[]; maintenanceRecords?: unknown[]; currency?: unknown };
+    const needsCurrencyMigration = stored.currency === undefined;
+    const currency = needsCurrencyMigration ? currencyFallback : stored.currency;
+    if (!isCurrencyCode(currency)) throw new Error("Saved database currency is invalid.");
     const data = {
       vehicles: stored.vehicles.map(parseVehicleRecord),
       fillUps: stored.fillUps.map(parseFillUpRecord),
       expenses: stored.expenses.map(parseExpenseRecord),
       chargingSessions: (stored.chargingSessions ?? []).map(parseChargingSessionRecord),
       maintenanceRecords: (stored.maintenanceRecords ?? []).map(parseMaintenanceRecord),
+      currency,
     };
     validateLocalData(data);
+    if (needsCurrencyMigration) await writeSnapshot(data);
     return data;
   }
 
@@ -52,6 +59,7 @@ export async function loadDatabase(): Promise<LocalData> {
     expenses: parseList(localStorage.getItem(LEGACY_KEYS.expenses), "expense", parseExpenseRecord),
     chargingSessions: parseList(localStorage.getItem(LEGACY_KEYS.chargingSessions), "charging session", parseChargingSessionRecord),
     maintenanceRecords: parseList(localStorage.getItem(LEGACY_KEYS.maintenanceRecords), "maintenance record", parseMaintenanceRecord),
+    currency: currencyFallback,
   };
   validateLocalData(data);
   if (Object.values(LEGACY_KEYS).some((key) => localStorage.getItem(key) !== null)) {
@@ -79,7 +87,8 @@ export async function saveVehicles(vehicles: Vehicle[]): Promise<void> {
 }
 
 export async function clearVehicles(): Promise<void> {
-  await saveDatabase({ vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
+  const data = await loadDatabase();
+  await saveDatabase({ ...data, vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
   for (const key of Object.values(LEGACY_KEYS)) localStorage.removeItem(key);
 }
 

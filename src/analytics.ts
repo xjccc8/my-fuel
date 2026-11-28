@@ -18,7 +18,7 @@ export interface CategorySpend {
 export interface VehicleComparison {
   vehicleId: string;
   vehicleName: string;
-  distanceKm: number;
+  distanceKm: number | null;
   totalCost: number | null;
   fuelEfficiencyL100Km: number | null;
   energyEfficiencyKwhPer100Km: number | null;
@@ -32,15 +32,13 @@ export interface AnalyticsSummary {
   monthlyTrend: MonthlyTotal[];
   categorySpend: CategorySpend[];
   vehicleComparison: VehicleComparison[];
-  distanceKm: number;
+  distanceKm: number | null;
   fuelEfficiencyL100Km: number | null;
   energyEfficiencyKwhPer100Km: number | null;
   costPerKm: number | null;
   tcoEstimate: number | null;
   currencyNotice: string | null;
 }
-
-type AnalyticsData = LocalData & { currency?: string | null };
 
 export function convertDistance(km: number, unit: Preferences["distanceUnit"]): number {
   return unit === "mi" ? km / KM_PER_MILE : km;
@@ -134,11 +132,9 @@ function monthOf(date: string): string {
   return date.slice(0, 7);
 }
 
-export function deriveAnalytics(localData: AnalyticsData, preferences: Preferences, now = new Date()): AnalyticsSummary {
-  const hasDatabaseCurrency = Object.hasOwn(localData, "currency");
-  const databaseCurrencyMissing = hasDatabaseCurrency && localData.currency === null;
-  const currencyMismatch = hasDatabaseCurrency && !databaseCurrencyMissing && localData.currency !== preferences.currency;
-  const currencyAvailable = isCurrencyCode(preferences.currency) && !databaseCurrencyMissing && !currencyMismatch;
+export function deriveAnalytics(localData: LocalData, preferences: Preferences, now = new Date()): AnalyticsSummary {
+  const currencyMismatch = localData.currency !== preferences.currency;
+  const currencyAvailable = isCurrencyCode(localData.currency) && isCurrencyCode(preferences.currency) && !currencyMismatch;
   const currencyNotice = currencyAvailable
     ? null
     : currencyMismatch
@@ -183,34 +179,41 @@ export function deriveAnalytics(localData: AnalyticsData, preferences: Preferenc
 
   const fuel = fuelIntervals(localData.fillUps);
   const charging = chargingIntervals(localData.chargingSessions);
-  const distanceKm = localData.vehicles.reduce((sum, vehicle) => {
-    return sum + Math.max(fuelIntervals(localData.fillUps, vehicle.id).distanceKm, chargingIntervals(localData.chargingSessions, vehicle.id).distanceKm);
-  }, 0);
+  const vehicleDistance = (vehicle: LocalData["vehicles"][number]): number | null => {
+    if (vehicle.powertrain === "plug-in-hybrid") return null;
+    return vehicle.powertrain === "electric"
+      ? chargingIntervals(localData.chargingSessions, vehicle.id).distanceKm
+      : fuelIntervals(localData.fillUps, vehicle.id).distanceKm;
+  };
+  const distanceKm = localData.vehicles.some((vehicle) => vehicle.powertrain === "plug-in-hybrid")
+    ? null
+    : localData.vehicles.reduce((sum, vehicle) => sum + (vehicleDistance(vehicle) ?? 0), 0);
   const fuelEfficiencyL100Km = fuel.distanceKm > 0 && fuel.quantity > 0 ? fuel.quantity / fuel.distanceKm * 100 : null;
   const energyEfficiencyKwhPer100Km = charging.distanceKm > 0 && charging.quantity > 0 ? charging.quantity / charging.distanceKm * 100 : null;
-  const costPerKm = currencyAvailable && reportingEntries.length > 0 && distanceKm > 0 && totalCost !== null ? totalCost / distanceKm : null;
+  const costPerKm = currencyAvailable && reportingEntries.length > 0 && distanceKm !== null && distanceKm > 0 && totalCost !== null ? totalCost / distanceKm : null;
   const tcoEntries = amountEntries.filter((entry) => localData.vehicles.find((vehicle) => vehicle.id === entry.vehicleId)?.tcoEnabled);
-  const tcoDistance = localData.vehicles.filter((vehicle) => vehicle.tcoEnabled).reduce((sum, vehicle) => {
-    return sum + Math.max(fuelIntervals(localData.fillUps, vehicle.id).distanceKm, chargingIntervals(localData.chargingSessions, vehicle.id).distanceKm);
-  }, 0);
-  const tcoEstimate = currencyAvailable && tcoEntries.length > 0 && tcoDistance > 0
+  const tcoVehicles = localData.vehicles.filter((vehicle) => vehicle.tcoEnabled);
+  const tcoDistance = tcoVehicles.some((vehicle) => vehicle.powertrain === "plug-in-hybrid")
+    ? null
+    : tcoVehicles.reduce((sum, vehicle) => sum + (vehicleDistance(vehicle) ?? 0), 0);
+  const tcoEstimate = currencyAvailable && tcoEntries.length > 0 && tcoDistance !== null && tcoDistance > 0
     ? sumCents(tcoEntries.map((entry) => entry.amount)) / 100 / tcoDistance
     : null;
 
   const vehicleComparison = localData.vehicles.map((vehicle) => {
     const vehicleFuel = fuelIntervals(localData.fillUps, vehicle.id);
     const vehicleCharging = chargingIntervals(localData.chargingSessions, vehicle.id);
-    const vehicleDistance = Math.max(vehicleFuel.distanceKm, vehicleCharging.distanceKm);
+    const distance = vehicleDistance(vehicle);
     const vehicleEntries = reportingEntries.filter((entry) => entry.vehicleId === vehicle.id);
     const vehicleCost = sumCents(vehicleEntries.map((entry) => entry.amount)) / 100;
     return {
       vehicleId: vehicle.id,
       vehicleName: vehicle.name,
-      distanceKm: vehicleDistance,
+      distanceKm: distance,
       totalCost: currencyAvailable ? vehicleCost : null,
       fuelEfficiencyL100Km: vehicleFuel.distanceKm > 0 && vehicleFuel.quantity > 0 ? vehicleFuel.quantity / vehicleFuel.distanceKm * 100 : null,
       energyEfficiencyKwhPer100Km: vehicleCharging.distanceKm > 0 && vehicleCharging.quantity > 0 ? vehicleCharging.quantity / vehicleCharging.distanceKm * 100 : null,
-      costPerKm: currencyAvailable && vehicleEntries.length > 0 && vehicleDistance > 0 ? vehicleCost / vehicleDistance : null,
+      costPerKm: currencyAvailable && vehicleEntries.length > 0 && distance !== null && distance > 0 ? vehicleCost / distance : null,
       tcoEnabled: vehicle.tcoEnabled,
     };
   });

@@ -13,6 +13,7 @@ let chargingSessions: ChargingSession[] = [];
 let maintenanceRecords: MaintenanceRecord[] = [];
 let vehicles: Vehicle[] = [];
 let preferences: Preferences = loadPreferences();
+let databaseCurrency = preferences.currency;
 const filters = {
   fillUpsVehicle: "",
   fillUpsMonth: "",
@@ -26,13 +27,23 @@ const filters = {
   maintenanceCategory: "",
 };
 
-async function commitData(data: LocalData): Promise<void> {
-  await saveDatabase(data);
+async function commitData(data: Omit<LocalData, "currency"> & { currency?: string }): Promise<void> {
+  const canonicalData: LocalData = { ...data, currency: data.currency ?? databaseCurrency };
+  await saveDatabase(canonicalData);
+  databaseCurrency = canonicalData.currency;
   vehicles = data.vehicles;
   fillUps = data.fillUps;
   expenses = data.expenses;
   chargingSessions = data.chargingSessions;
   maintenanceRecords = data.maintenanceRecords;
+  if (preferences.currency !== databaseCurrency) {
+    preferences = { ...preferences, currency: databaseCurrency };
+    try { savePreferences(preferences); } catch { /* The canonical database currency remains authoritative. */ }
+  }
+}
+
+function currentLocalData(): LocalData {
+  return { vehicles, fillUps, expenses, chargingSessions, maintenanceRecords, currency: databaseCurrency };
 }
 
 const root = document.querySelector<HTMLDivElement>("#app");
@@ -46,7 +57,9 @@ async function initialize(): Promise<void> {
   });
   app.innerHTML = `<main class="shell"><section class="content"><div class="empty"><h2>Loading your local data</h2></div></section></main>`;
   try {
-    const storedData = await loadDatabase();
+    const storedData = await loadDatabase(preferences.currency);
+    databaseCurrency = storedData.currency;
+    if (preferences.currency !== databaseCurrency) preferences = { ...preferences, currency: databaseCurrency };
     const nextFillUps = storedData.fillUps;
     const nextExpenses = storedData.expenses;
     const nextChargingSessions = storedData.chargingSessions;
@@ -54,7 +67,7 @@ async function initialize(): Promise<void> {
     const storedVehicles = storedData.vehicles;
     const nextVehicles = syncVehicleOdometers(storedVehicles, nextFillUps);
     if (nextVehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) {
-      await saveDatabase({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses, chargingSessions: nextChargingSessions, maintenanceRecords: nextMaintenanceRecords });
+      await saveDatabase({ ...storedData, vehicles: nextVehicles });
     }
     vehicles = nextVehicles;
     fillUps = nextFillUps;
@@ -101,8 +114,10 @@ function render(): void {
   app.querySelectorAll<HTMLButtonElement>("[data-edit-maintenance]").forEach((button) => button.addEventListener("click", () => showMaintenanceForm(button.dataset.editMaintenance)));
   app.querySelectorAll<HTMLSelectElement>("[data-filter]").forEach((select) => select.addEventListener("change", () => renderFilteredRecords(select.dataset.filter as keyof typeof filters, select.value)));
   app.querySelectorAll<HTMLSelectElement | HTMLInputElement>("[data-preference]").forEach((input) => input.addEventListener("change", () => updatePreference(input.dataset.preference as keyof Preferences, input.value)));
-  app.querySelector<HTMLButtonElement>("[data-action=reset-preferences]")?.addEventListener("click", () => {
+  app.querySelector<HTMLButtonElement>("[data-action=reset-preferences]")?.addEventListener("click", async () => {
     try {
+      const reset = { ...DEFAULT_PREFERENCES };
+      if (reset.currency !== databaseCurrency) await commitData({ ...currentLocalData(), currency: reset.currency });
       preferences = resetPreferences();
       render();
     } catch {
@@ -114,7 +129,7 @@ function render(): void {
   app.querySelector<HTMLButtonElement>("[data-action=export]")?.addEventListener("click", () => download("my-fuel-vehicles.csv", vehiclesToCsv(vehicles), "text/csv"));
   app.querySelector<HTMLButtonElement>("[data-action=export-fill-ups]")?.addEventListener("click", () => download("my-fuel-fill-ups.csv", fillUpsToCsv(fillUps), "text/csv"));
   app.querySelector<HTMLButtonElement>("[data-action=export-expenses]")?.addEventListener("click", () => download("my-fuel-expenses.csv", expensesToCsv(expenses), "text/csv"));
-  app.querySelector<HTMLButtonElement>("[data-action=backup]")?.addEventListener("click", () => download("my-fuel-backup.json", serializeBackup({ vehicles, fillUps, expenses, chargingSessions, maintenanceRecords }), "application/json"));
+  app.querySelector<HTMLButtonElement>("[data-action=backup]")?.addEventListener("click", () => download("my-fuel-backup.json", serializeBackup(currentLocalData()), "application/json"));
   app.querySelectorAll<HTMLButtonElement>("[data-action=import]").forEach((button) => button.addEventListener("click", () => chooseImport(button.dataset.format as "json" | "csv")));
   app.querySelectorAll<HTMLButtonElement>("[data-action=import-records]").forEach((button) => button.addEventListener("click", () => chooseRecordImport(button.dataset.recordType as "fill-ups" | "expenses")));
 }
@@ -133,7 +148,7 @@ function renderSettings(): string {
   return `<section class="panel settings-panel"><p class="eyebrow">PERSONALIZE</p><h2>Appearance & units</h2><p class="muted">Records remain stored in canonical kilometres, litres, kWh, and the database currency. These preferences only control display.</p><label>Theme<select data-preference="theme">${option("system", "Use device setting", preferences.theme)}${option("light", "Light", preferences.theme)}${option("dark", "Dark", preferences.theme)}</select></label><div class="settings-grid"><label>Distance<select data-preference="distanceUnit">${option("km", "Kilometres (km)", preferences.distanceUnit)}${option("mi", "Miles (mi)", preferences.distanceUnit)}</select></label><label>Volume<select data-preference="volumeUnit">${option("l", "Litres (L)", preferences.volumeUnit)}${option("gal", "US gallons (gal)", preferences.volumeUnit)}</select></label><label>Fuel efficiency<select data-preference="efficiencyUnit">${option("l100km", "L/100 km", preferences.efficiencyUnit)}${option("kmL", "km/L", preferences.efficiencyUnit)}${option("mpg", "US mpg", preferences.efficiencyUnit)}</select></label><label>Energy efficiency<select data-preference="energyUnit">${option("kwh100km", "kWh/100 km", preferences.energyUnit)}${option("miKwh", "mi/kWh", preferences.energyUnit)}</select></label><label>Database currency code<input data-preference="currency" value="${escapeHtml(preferences.currency)}" minlength="3" maxlength="3" pattern="[A-Za-z]{3}" autocomplete="off" aria-describedby="currency-help"></label></div><p id="currency-help" class="muted">One currency applies to every amount. Changing this code does not convert existing records.</p><p class="error" data-preference-error aria-live="polite"></p><button class="secondary" data-action="reset-preferences">Reset preferences</button></section><section class="panel settings-panel"><h2>Privacy & local data</h2><p class="muted">Your records and analytics stay on this device. No account, telemetry, or server-side records are used. Export a backup before clearing local data.</p><button class="secondary" data-action="backup">Create JSON backup</button><button class="secondary" data-action="import" data-format="json">Restore JSON backup</button><button class="secondary" data-action="export">Export vehicles as CSV</button><button class="secondary" data-action="import" data-format="csv">Import vehicles from CSV</button><button class="secondary" data-action="export-fill-ups">Export fill-ups as CSV</button><button class="secondary" data-action="import-records" data-record-type="fill-ups">Import fill-ups from CSV</button><button class="secondary" data-action="export-expenses">Export expenses as CSV</button><button class="secondary" data-action="import-records" data-record-type="expenses">Import expenses from CSV</button><button class="danger-button" data-action="clear-data">Delete all local data</button></section>`;
 }
 
-function updatePreference(key: keyof Preferences, value: string): void {
+async function updatePreference(key: keyof Preferences, value: string): Promise<void> {
   const candidate = { ...preferences, [key]: key === "currency" ? value.toUpperCase() : value } as Preferences;
   const errors = validatePreferences(candidate);
   const error = app.querySelector<HTMLElement>("[data-preference-error]");
@@ -142,6 +157,9 @@ function updatePreference(key: keyof Preferences, value: string): void {
     return;
   }
   try {
+    if (key === "currency" && candidate.currency !== databaseCurrency) {
+      await commitData({ ...currentLocalData(), currency: candidate.currency });
+    }
     preferences = savePreferences(candidate);
     render();
   } catch {
@@ -255,7 +273,7 @@ function categoryOptions(records: Array<{ category: string }>, selected: string)
 }
 
 function renderStats(): string {
-  const summary = deriveAnalytics({ vehicles, fillUps, expenses, chargingSessions, maintenanceRecords }, preferences);
+  const summary = deriveAnalytics(currentLocalData(), preferences);
   const dueMaintenance = vehicles.filter((vehicle) => {
     const status = vehicleMaintenanceStatus(vehicle);
     return status.remainingKm !== null && status.remainingKm <= 0;
@@ -269,15 +287,17 @@ function renderStats(): string {
     ? `<div class="category-grid">${summary.categorySpend.map((item) => `<article class="stat-card"><strong>${formatNullableMoney(item.total)}</strong><span>${escapeHtml(item.category)}</span></article>`).join("")}</div>`
     : `<p class="muted">Not enough data yet. Category spend appears as you add records.</p>`;
   const comparisons = summary.vehicleComparison.length
-    ? `<div class="cards">${summary.vehicleComparison.map((item) => `<article class="card"><div><h3>${escapeHtml(item.vehicleName)}</h3><p>${formatDistance(item.distanceKm)} driven · ${formatNullableMoney(item.totalCost)} total</p><p>${item.fuelEfficiencyL100Km === null ? "Fuel —" : `Fuel ${formatFuelEfficiency(item.fuelEfficiencyL100Km)}`} · ${item.energyEfficiencyKwhPer100Km === null ? "Energy —" : `Energy ${formatEnergyEfficiency(item.energyEfficiencyKwhPer100Km)}`}</p></div><span class="badge">${item.costPerKm === null ? "Not enough data" : `${formatMoney(item.costPerKm)}/${preferences.distanceUnit}`}</span></article>`).join("")}</div>`
+    ? `<div class="cards">${summary.vehicleComparison.map((item) => `<article class="card"><div><h3>${escapeHtml(item.vehicleName)}</h3><p>${item.distanceKm === null ? "—" : formatDistance(item.distanceKm)} driven · ${formatNullableMoney(item.totalCost)} total</p><p>${item.fuelEfficiencyL100Km === null ? "Fuel —" : `Fuel ${formatFuelEfficiency(item.fuelEfficiencyL100Km)}`} · ${item.energyEfficiencyKwhPer100Km === null ? "Energy —" : `Energy ${formatEnergyEfficiency(item.energyEfficiencyKwhPer100Km)}`}</p></div><span class="badge">${item.costPerKm === null ? "Not enough data" : `${formatMoney(item.costPerKm)}/${preferences.distanceUnit}`}</span></article>`).join("")}</div>`
     : `<p class="muted">Add a car to compare vehicles.</p>`;
   const notices = [
     summary.currencyNotice,
     summary.fuelEfficiencyL100Km === null && fillUps.length ? "Not enough data for fuel efficiency. Record two full-tank readings with a positive distance." : null,
     summary.energyEfficiencyKwhPer100Km === null && chargingSessions.length ? "Not enough data for charging efficiency. Record sessions at two distinct odometer readings." : null,
-    summary.costPerKm === null ? "Not enough data for cost per distance; a complete fuel or charging interval is needed." : null,
+    summary.costPerKm === null ? vehicles.some((vehicle) => vehicle.powertrain === "plug-in-hybrid")
+      ? "Not enough data for cost per distance; plug-in hybrid fuel and charging distances may overlap and are not combined."
+      : "Not enough data for cost per distance; a complete fuel or charging interval is needed." : null,
   ].filter(Boolean).map((notice) => `<p class="muted sufficiency">${escapeHtml(notice!)}</p>`).join("");
-  const totalDistance = summary.distanceKm ? formatDistance(summary.distanceKm) : "—";
+  const totalDistance = summary.distanceKm === null || !summary.distanceKm ? "—" : formatDistance(summary.distanceKm);
   const fuelCard = summary.fuelEfficiencyL100Km === null ? "—" : formatFuelEfficiency(summary.fuelEfficiencyL100Km);
   const energyCard = summary.energyEfficiencyKwhPer100Km === null ? "—" : formatEnergyEfficiency(summary.energyEfficiencyKwhPer100Km);
   return `<div class="hero stats-hero"><div><p class="eyebrow">LOCAL INSIGHTS</p><h2>Know what your records are saying</h2><p class="muted">Calculated on this device from complete intervals only. Maintenance remains separate from expense totals and is included in TCO.</p></div><div class="card-actions"><button class="secondary compact-button" data-tab="fill-ups">View fuel</button><button class="secondary compact-button" data-tab="expenses">View costs</button></div></div>${notices ? `<aside class="panel data-notices" aria-label="Data sufficiency">${notices}</aside>` : ""}<div class="stats-grid">${statCard("⛽", String(fillUps.length), "Fill-ups logged")}${statCard("▣", String(expenses.length), "Expenses logged")}${statCard("Σ", formatNullableMoney(summary.totalCost), "Total costs")}${statCard("▦", formatNullableMoney(summary.currentMonthCost), "This month")}${statCard("◒", fuelCard, "Fuel efficiency")}${statCard("⚡", energyCard, "Energy efficiency")}${statCard("↗", totalDistance, "Measured distance")}${statCard("⌁", summary.costPerKm === null ? "—" : `${formatMoney(summary.costPerKm)}/${preferences.distanceUnit}`, "Cost per distance")}${statCard("🔧", String(dueMaintenance), "Services due")}</div><section class="panel analytics-section"><h2>Monthly cost trend</h2>${trend || `<p class="muted">Not enough data to show a trend.</p>`}</section><section class="panel analytics-section"><h2>Spend by category</h2>${categories}</section><section class="panel analytics-section"><h2>Vehicle comparison</h2>${comparisons}</section><section class="panel analytics-section"><h2>Total cost of ownership</h2><p class="muted">${summary.tcoEstimate === null ? "Not enough data for a TCO estimate. Enable TCO for a vehicle and record a complete distance interval plus related costs." : `${formatMoney(summary.tcoEstimate)} per ${preferences.distanceUnit} across vehicles included in TCO.`}</p></section><div class="panel insight"><h2>Next best action</h2><p class="muted">${!vehicles.length ? "Add your first car to begin connecting fuel, expenses, and maintenance." : !fillUps.length && !chargingSessions.length ? "Log fuel or charging records to start measuring efficiency." : dueMaintenance ? "A vehicle has reached its maintenance threshold. Review the Cars tab for the next service kilometre." : "Keep recording complete intervals and costs to make lifetime metrics more useful."}</p><button class="secondary compact-button" data-tab="${!vehicles.length ? "cars" : !fillUps.length && !chargingSessions.length ? "fill-ups" : dueMaintenance ? "cars" : "expenses"}">${!vehicles.length ? "Add a car" : !fillUps.length && !chargingSessions.length ? "Add fuel record" : dueMaintenance ? "Review maintenance" : "Add an expense"}</button></div>`;
@@ -465,6 +485,10 @@ function chooseImport(format: "json" | "csv"): void {
         await commitData({ vehicles: nextVehicles, fillUps, expenses, chargingSessions, maintenanceRecords });
       } else {
         const imported = parseBackup(text);
+        const hasExistingAmounts = fillUps.length > 0 || chargingSessions.length > 0 || expenses.length > 0 || maintenanceRecords.length > 0;
+        if (hasExistingAmounts && imported.currency !== databaseCurrency) {
+          throw new Error("This backup uses a different currency. Match the database currency before importing to avoid mixing amounts.");
+        }
         const nextFillUps = [...imported.fillUps, ...fillUps.filter((existing) => !imported.fillUps.some((item) => item.id === existing.id))];
         const nextExpenses = [...imported.expenses, ...expenses.filter((existing) => !imported.expenses.some((item) => item.id === existing.id))];
         const nextChargingSessions = [...imported.chargingSessions, ...chargingSessions.filter((existing) => !imported.chargingSessions.some((item) => item.id === existing.id))];
@@ -473,7 +497,7 @@ function chooseImport(format: "json" | "csv"): void {
           [...imported.vehicles, ...vehicles.filter((existing) => !imported.vehicles.some((item) => item.id === existing.id))],
           nextFillUps,
         );
-        await commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses, chargingSessions: nextChargingSessions, maintenanceRecords: nextMaintenanceRecords });
+        await commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses, chargingSessions: nextChargingSessions, maintenanceRecords: nextMaintenanceRecords, currency: imported.currency });
       }
       render();
     } catch (error) {
