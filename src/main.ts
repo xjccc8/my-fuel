@@ -108,7 +108,7 @@ function render(): void {
   applyTheme();
   app.innerHTML = `
     <main class="shell">
-      <header class="topbar"><div><p class="eyebrow">MY FUEL</p><h1>${activeTab === "cars" ? "Your cars" : tabLabel(activeTab)}</h1></div><button class="icon-button" aria-label="Export vehicles" data-action="export">⇩</button></header>
+      <header class="topbar"><div><p class="eyebrow">MY FUEL</p><h1 tabindex="-1">${activeTab === "cars" ? "Your cars" : tabLabel(activeTab)}</h1></div><button class="icon-button" aria-label="Export vehicles" data-action="export">⇩</button></header>
       <p class="pwa-status" role="status" aria-live="polite"><span>${pwaStatus.online ? "Online" : "Offline"}</span><span class="pwa-update"> · ${pwaStatus.update === "available" ? "App update ready" : pwaStatus.update === "ready" ? "App shell ready" : pwaStatus.update === "checking" ? "Checking for updates" : "Updates unavailable"}</span>${pwaStatus.update === "available" ? '<button class="pwa-update-button" data-action="apply-update">Reload to update</button>' : ""}</p>
       <section class="content">${renderTab()}</section>
       <nav class="tabs" aria-label="Primary navigation">${(["fill-ups", "expenses", "stats", "cars", "settings"] as Tab[]).map((tab) => `<button class="${tab === activeTab ? "active" : ""}" data-tab="${tab}"><span>${tabIcon(tab)}</span>${tabLabel(tab)}</button>`).join("")}</nav>
@@ -339,6 +339,37 @@ function vehicleMaintenanceStatus(vehicle: Vehicle): ReturnType<typeof maintenan
   });
 }
 
+function containModalFocus(modal: HTMLElement): () => void {
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const focusableSelector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const focusableElements = () => [...modal.querySelectorAll<HTMLElement>(focusableSelector)];
+  const close = () => {
+    modal.remove();
+    if (opener?.isConnected) opener.focus();
+  };
+  modal.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      close();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const elements = focusableElements();
+    const first = elements[0];
+    const last = elements[elements.length - 1];
+    if (!first || !last) {
+      event.preventDefault();
+    } else if (event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  focusableElements()[0]?.focus();
+  return close;
+}
+
 function showVehicleForm(vehicleId?: string): void {
   const existing = vehicles.find((vehicle) => vehicle.id === vehicleId);
   app.querySelector(".modal")?.remove();
@@ -349,12 +380,8 @@ function showVehicleForm(vehicleId?: string): void {
   modal.setAttribute("aria-label", `${existing ? "Edit" : "Add"} car`);
   modal.innerHTML = `<form class="form panel"><div class="form-header"><div><p class="eyebrow">${existing ? "EDIT CAR" : "NEW CAR"}</p><h2>${existing ? "Edit car" : "Add a car"}</h2></div><button type="button" class="close" aria-label="Close">×</button></div><label>Name<input name="name" required value="${escapeHtml(existing?.name ?? "")}" placeholder="e.g. Daily driver"></label><label>Type<input name="type" required value="${escapeHtml(existing?.type ?? "")}" placeholder="e.g. Toyota Corolla"></label><label>Year<input name="year" required type="number" min="1886" max="${new Date().getFullYear() + 1}" value="${existing?.year ?? new Date().getFullYear()}"></label><label>Drive type<select name="powertrain">${Object.entries(powertrainLabels).map(([value, label]) => `<option value="${value}" ${existing?.powertrain === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Current odometer (${preferences.distanceUnit})<input name="currentOdometerKm" type="number" min="0" step="any" value="${existing ? formatDistanceInput(currentOdometerKm(existing, fillUps)) : 0}"></label><fieldset><legend>Latest oil service (optional)</legend><label>Service odometer (${preferences.distanceUnit})<input name="latestMaintenanceOdometerKm" type="number" min="0" step="any" value="${existing?.latestMaintenanceOdometerKm === null || existing?.latestMaintenanceOdometerKm === undefined ? "" : formatDistanceInput(existing.latestMaintenanceOdometerKm)}"></label><label>Service date<input name="latestMaintenanceDate" type="date" value="${existing?.latestMaintenanceDate ?? ""}"></label><label>Oil type<select name="oilType"><option value="">Not specified</option>${Object.entries(oilTypeLabels).map(([value, label]) => `<option value="${value}" ${existing?.oilType === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><p class="muted">Next service is suggested after 5,000 km from this service.</p></fieldset><label>Notes<textarea name="notes" rows="3" placeholder="Optional notes">${escapeHtml(existing?.notes ?? "")}</textarea></label><label class="toggle"><input name="tcoEnabled" type="checkbox" ${existing?.tcoEnabled ? "checked" : ""}> Include in TCO calculations</label><p class="error" data-error></p><button class="primary" type="submit">Save car</button></form>`;
   document.body.append(modal);
-  const close = () => modal.remove();
+  const close = containModalFocus(modal);
   modal.querySelector<HTMLButtonElement>(".close")?.addEventListener("click", close);
-  modal.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") close();
-  });
-  modal.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
   modal.querySelector("form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget as HTMLFormElement);
@@ -365,8 +392,9 @@ function showVehicleForm(vehicleId?: string): void {
       const saved = createVehicle(input, existing?.id);
       const nextVehicles = existing ? vehicles.map((item) => item.id === existing.id ? { ...saved, createdAt: existing.createdAt } : item) : [saved, ...vehicles];
       await commitData({ vehicles: syncVehicleOdometers(nextVehicles, fillUps), fillUps, expenses, chargingSessions, maintenanceRecords });
-      modal.remove();
+      close();
       render();
+      app.querySelector<HTMLHeadingElement>("h1")?.focus();
     } catch (error) { modal.querySelector<HTMLElement>("[data-error]")!.textContent = error instanceof Error ? error.message : "Unable to save car."; }
   });
 }
@@ -458,12 +486,8 @@ function showRecordForm(kind: "fill-ups" | "expenses" | "charging" | "maintenanc
   modal.setAttribute("aria-label", `${verb} ${title}`);
   modal.innerHTML = `<form class="form panel"><div class="form-header"><div><p class="eyebrow">${verb.toUpperCase()} ${title.toUpperCase()}</p><h2>${verb} ${title}</h2></div><button type="button" class="close" aria-label="Close">×</button></div>${fields}<p class="error" data-error></p><button class="primary" type="submit">Save ${title}</button></form>`;
   document.body.append(modal);
-  const close = () => modal.remove();
+  const close = containModalFocus(modal);
   modal.querySelector<HTMLButtonElement>(".close")?.addEventListener("click", close);
-  modal.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") close();
-  });
-  modal.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
   modal.querySelector("form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget as HTMLFormElement);
@@ -485,7 +509,8 @@ function showRecordForm(kind: "fill-ups" | "expenses" | "charging" | "maintenanc
         const nextMaintenanceRecords = recordId ? maintenanceRecords.map((record) => record.id === recordId ? item : record) : [item, ...maintenanceRecords];
         await commitData({ vehicles, fillUps, expenses, chargingSessions, maintenanceRecords: nextMaintenanceRecords });
       }
-      modal.remove(); render();
+      close(); render();
+      app.querySelector<HTMLHeadingElement>("h1")?.focus();
     } catch (error) { modal.querySelector<HTMLElement>("[data-error]")!.textContent = error instanceof Error ? error.message : "Unable to save record."; }
   });
 }

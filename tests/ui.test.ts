@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalData } from "../src/backup";
 import { createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle } from "../src/core";
 import { loadDatabase, saveDatabase } from "../src/storage";
+// @ts-expect-error Node's runtime includes this builtin; the project does not install Node typings.
+import { readFileSync } from "node:fs";
 
 vi.mock("../src/storage", () => ({
   loadDatabase: vi.fn(),
@@ -87,6 +89,7 @@ describe("charging, maintenance, and fill-up UI", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("shows fill-ups without charging actions for non-compatible cars and offers charging for plug-ins", async () => {
@@ -323,5 +326,123 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(stored.has("my-fuel:preferences:v1")).toBe(false);
     expect(document.querySelector<HTMLSelectElement>('[data-preference="distanceUnit"]')?.value).toBe("km");
     vi.unstubAllGlobals();
+  });
+
+  it("keeps every navigation tab and action control accessibly named", async () => {
+    await startApp(data({ vehicles: [car] }));
+
+    const navigation = document.querySelector<HTMLElement>(".tabs");
+    expect(navigation?.getAttribute("aria-label")).toBe("Primary navigation");
+    expect([...navigation!.querySelectorAll("button")].map((button) => button.textContent?.replace(/[⛽▣◒🚙⚙]/g, "").trim())).toEqual([
+      "Fill ups", "Expenses", "Stats", "Cars", "Settings",
+    ]);
+
+    const actions = document.querySelectorAll<HTMLButtonElement>(
+      "[data-action], [data-delete-id], [data-edit-vehicle], [data-delete-fill-up], [data-edit-fill-up], " +
+      "[data-delete-expense], [data-edit-expense], [data-delete-charging], [data-edit-charging], " +
+      "[data-delete-maintenance], [data-edit-maintenance]",
+    );
+    expect(actions.length).toBeGreaterThan(0);
+    for (const action of actions) {
+      expect(action.getAttribute("aria-label")?.trim() || action.textContent?.trim()).toBeTruthy();
+    }
+  });
+
+  it("traps keyboard focus in dialogs and restores it to the opener when closed", async () => {
+    await startApp(data({ vehicles: [] }));
+
+    const opener = document.querySelector<HTMLButtonElement>('[data-action="add-car"]')!;
+    opener.focus();
+    opener.click();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.getAttribute("aria-label")).toBe("Add car");
+
+    const first = dialog.querySelector<HTMLButtonElement>(".close")!;
+    const last = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(last);
+
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("moves focus to the updated page heading after a dialog submission", async () => {
+    await startApp(data({ vehicles: [] }));
+
+    const opener = document.querySelector<HTMLButtonElement>('[data-action="add-car"]')!;
+    opener.focus();
+    opener.click();
+    const form = document.querySelector<HTMLFormElement>(".modal form")!;
+    setValue(form, "name", "New car");
+    setValue(form, "type", "Compact");
+    await submit(form);
+
+    expect(document.activeElement).toBe(document.querySelector("h1"));
+  });
+
+  it("follows system theme changes and preserves responsive accessibility affordances", async () => {
+    const listeners: Array<(event: Event) => void> = [];
+    let prefersLight = false;
+    vi.stubGlobal("matchMedia", () => ({
+      matches: prefersLight,
+      media: "(prefers-color-scheme: light)",
+      addEventListener: (_type: string, listener: EventListener) => { listeners.push(listener); },
+      removeEventListener: () => undefined,
+    }) as unknown as MediaQueryList);
+    await startApp(data({ vehicles: [car] }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    prefersLight = true;
+    listeners.forEach((listener) => listener(new Event("change")));
+    expect(document.documentElement.dataset.theme).toBe("light");
+  });
+
+  it("keeps responsive controls and text colors accessible in both themes", () => {
+    const styles = readFileSync("src/styles.css", "utf8");
+    expect(styles).toMatch(/button\s*\{[^}]*min-width:\s*44px/s);
+    expect(styles).toMatch(/button\s*\{[^}]*min-height:\s*44px/s);
+    expect(styles).toMatch(/\.delete\s*\{[^}]*min-width:\s*44px/s);
+    expect(styles).toContain("env(safe-area-inset-bottom");
+    expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(styles).toMatch(/min-width:\s*320px/);
+    expect(styles).toMatch(/@media\s*\(min-width:\s*700px\)/);
+    expect(styles).toContain("overflow-wrap: anywhere");
+    expect(styles).toMatch(/\.form label\s*\{[^}]*color:\s*var\(--muted\)/s);
+    expect(styles).toMatch(/\.error\s*\{[^}]*color:\s*var\(--danger\)/s);
+    expect(styles).toMatch(/\.delete\s*\{[^}]*color:\s*var\(--danger\)/s);
+
+    const color = (selector: string, property: string): string => {
+      const start = styles.indexOf(selector);
+      const open = styles.indexOf("{", start);
+      const end = styles.indexOf("}", open);
+      const declaration = styles.slice(open + 1, end);
+      const value = declaration.match(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`))?.[1].trim();
+      if (!value) throw new Error(`Missing ${property} in ${selector}`);
+      return value;
+    };
+    const contrastRatio = (foreground: string, background: string): number => {
+      const luminance = (hex: string): number => {
+        const normalized = hex.slice(1).length === 3 ? [...hex.slice(1)].map((value) => value + value).join("") : hex.slice(1);
+        const channels = normalized.match(/.{2}/g)!.map((channel) => parseInt(channel, 16) / 255).map((value) =>
+          value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4,
+        );
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+      };
+      const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+      return (values[0] + 0.05) / (values[1] + 0.05);
+    };
+    for (const selector of [":root", ':root[data-theme="light"]']) {
+      expect(contrastRatio(color(selector, "--muted"), color(selector, "--surface"))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(color(selector, "--olive-bright"), color(selector, "--surface"))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(color(selector, "--danger"), color(selector, "--surface"))).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
