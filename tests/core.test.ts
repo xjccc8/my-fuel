@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { averageConsumption, costsForMonth, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, encodeCsvCell, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, lifetimeMetrics, maintenanceStatus, parseChargingSessionRecord, parseMaintenanceRecord, syncVehicleOdometers, totalCost, validateVehicle, vehiclesFromCsv, vehiclesToCsv } from "../src/core";
+import { averageConsumption, chargingSessionsFromCsv, chargingSessionsToCsv, costsForMonth, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, encodeCsvCell, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, lifetimeMetrics, maintenanceRecordsFromCsv, maintenanceRecordsToCsv, maintenanceStatus, parseChargingSessionRecord, parseMaintenanceRecord, syncVehicleOdometers, totalCost, validateVehicle, vehiclesFromCsv, vehiclesToCsv } from "../src/core";
 import { parseBackup, serializeBackup } from "../src/backup";
+import { mergeImportedData, previewJsonBackup } from "../src/portability";
 import { DEFAULT_PREFERENCES, loadPreferences, parsePreferences, resetPreferences, savePreferences, validatePreferences } from "../src/preferences";
 import { convertDistance, convertEfficiency, convertEnergyEfficiency, convertVolume, deriveAnalytics } from "../src/analytics";
 
@@ -34,6 +35,12 @@ describe("vehicle domain", () => {
     const expense = createExpense({ vehicleId: "v", date: "2026-01-02", category: "Repair", amount: 25, notes: "=brakes" }, "expense-id");
     expect(fillUpsFromCsv(fillUpsToCsv([fillUp]))).toEqual([fillUp]);
     expect(expensesFromCsv(expensesToCsv([expense]))).toEqual([expense]);
+  });
+  it("round-trips charging and maintenance CSV records", () => {
+    const charging = createChargingSession({ vehicleId: "v", date: "2026-01-03", odometerKm: 101, kWh: 5, totalAmount: 1.25, chargerType: "home", location: "Garage, main", notes: "=do not execute" }, "charge-id");
+    const maintenance = createMaintenanceRecord({ vehicleId: "v", date: "2026-01-04", odometerKm: 102, category: "Repair", cost: 30, provider: "Local shop", notes: "Filter,=brakes" }, "maint-id");
+    expect(chargingSessionsFromCsv(chargingSessionsToCsv([charging]))).toEqual([charging]);
+    expect(maintenanceRecordsFromCsv(maintenanceRecordsToCsv([maintenance]))).toEqual([maintenance]);
   });
   it("rejects malformed CSV quoting and duplicate imported IDs", () => {
     expect(() => fillUpsFromCsv('id,vehicleId,date,odometerKm,liters,totalAmount,fullTank,notes\r\nid,v,2026-01-01,1,1,1,true,bad"quote')).toThrow(/quote/);
@@ -106,6 +113,29 @@ describe("local backup", () => {
     const maintenanceRecord = createMaintenanceRecord({ vehicleId: vehicle.id, date: "2026-01-04", odometerKm: 102, category: "Repair", cost: 30, provider: "Local shop", notes: "" }, "backup-maintenance");
     const data = { vehicles: [vehicle], fillUps: [fillUp], expenses: [expense], chargingSessions: [chargingSession], maintenanceRecords: [maintenanceRecord], currency: DEFAULT_PREFERENCES.currency };
     expect(parseBackup(serializeBackup(data))).toEqual(data);
+  });
+
+  it("previews valid JSON imports and reports replacement counts with imported-wins merges", () => {
+    const currentVehicle = createVehicle({ name: "Current", type: "Sedan", year: 2025, notes: "", powertrain: "electric", tcoEnabled: false }, "car");
+    const importedVehicle = createVehicle({ name: "Imported", type: "SUV", year: 2026, notes: "", powertrain: "electric", tcoEnabled: true }, "car");
+    const current = { vehicles: [currentVehicle], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "PHP" };
+    const imported = { ...current, vehicles: [importedVehicle] };
+    const preview = previewJsonBackup(serializeBackup(imported), current);
+    expect(preview).toMatchObject({ validCount: 1, replacementCount: 1, skippedCount: 0, invalidCount: 0, errors: [] });
+    expect(mergeImportedData(current, imported).vehicles).toEqual([importedVehicle]);
+  });
+
+  it("rejects corrupt, wrong-version, oversized, and relationship-missing JSON candidates", () => {
+    const current = { vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "PHP" };
+    expect(previewJsonBackup("{", current).invalidCount).toBe(1);
+    expect(previewJsonBackup(JSON.stringify({ format: "my-fuel-backup", schemaVersion: 2, exportedAt: "2026-01-01T00:00:00.000Z", data: current }), current).invalidCount).toBe(1);
+    expect(previewJsonBackup(" ".repeat(5 * 1024 * 1024 + 1), current)).toMatchObject({ invalidCount: 1 });
+
+    const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "car");
+    const fillUp = createFillUp({ vehicleId: "missing", date: "2026-01-01", odometerKm: 100, liters: 10, totalAmount: 50, fullTank: true, notes: "" }, "fill");
+    const missingRelationship = { vehicles: [vehicle], fillUps: [fillUp], expenses: [], chargingSessions: [], maintenanceRecords: [], currency: "PHP" };
+    const envelope = { format: "my-fuel-backup", schemaVersion: 1, exportedAt: "2026-01-01T00:00:00.000Z", data: missingRelationship };
+    expect(previewJsonBackup(JSON.stringify(envelope), current).invalidCount).toBe(1);
   });
 
   describe("preferences and analytics", () => {

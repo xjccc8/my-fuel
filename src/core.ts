@@ -1,6 +1,8 @@
 export type Powertrain = "combustion" | "hybrid" | "plug-in-hybrid" | "electric";
 export type OilType = "full-synthetic" | "semi-synthetic" | "conventional" | "high-mileage" | "ev-no-engine-oil" | "other";
 
+import { createChargingSession, type ChargingSession } from "./entities/charging";
+import { createMaintenanceRecord, type MaintenanceRecord } from "./entities/maintenance";
 export { createChargingSession, parseChargingSessionRecord } from "./entities/charging";
 export type { ChargerType, ChargingSession } from "./entities/charging";
 export { createMaintenanceRecord, parseMaintenanceRecord } from "./entities/maintenance";
@@ -382,6 +384,65 @@ export function expensesFromCsv(csv: string): Expense[] {
     return createExpense({ vehicleId, date, category: decodeCsvText(category), amount: Number(amount), notes: decodeCsvText(notes) }, id);
   });
   assertUniqueImportIds(records, "expense");
+  return records;
+}
+
+export function chargingSessionsToCsv(chargingSessions: ChargingSession[]): string {
+  const headers = ["id", "vehicleId", "date", "odometerKm", "kWh", "totalAmount", "chargerType", "location", "notes"];
+  return [headers.join(","), ...chargingSessions.map((record) => headers.map((header) => encodeCsvCell(record[header as keyof ChargingSession])).join(","))].join("\r\n");
+}
+
+export function chargingSessionsFromCsv(csv: string): ChargingSession[] {
+  const rows = parseCsvRows(csv);
+  const headers = rows.shift();
+  const expected = ["id", "vehicleId", "date", "odometerKm", "kWh", "totalAmount", "chargerType", "location", "notes"];
+  if (!headers || headers.join(",") !== expected.join(",")) throw new Error("CSV headers do not match the My Fuel charging-session format.");
+  if (rows.some((row) => row.length !== headers.length)) throw new Error("CSV contains a row with an unexpected number of columns.");
+  const records = rows.map(([rawId, rawVehicleId, date, odometerKm, kWh, totalAmount, chargerType, location, notes]) => {
+    const id = decodeCsvText(rawId);
+    const vehicleId = decodeCsvText(rawVehicleId);
+    if (!id || !vehicleId) throw new Error("CSV contains an invalid charging session.");
+    return createChargingSession({
+      vehicleId,
+      date,
+      odometerKm: Number(odometerKm),
+      kWh: Number(kWh),
+      totalAmount: Number(totalAmount),
+      chargerType: chargerType as ChargingSession["chargerType"],
+      location: decodeCsvText(location),
+      notes: decodeCsvText(notes),
+    }, id);
+  });
+  assertUniqueImportIds(records, "charging session");
+  return records;
+}
+
+export function maintenanceRecordsToCsv(maintenanceRecords: MaintenanceRecord[]): string {
+  const headers = ["id", "vehicleId", "date", "odometerKm", "category", "cost", "provider", "notes"];
+  return [headers.join(","), ...maintenanceRecords.map((record) => headers.map((header) => encodeCsvCell(record[header as keyof MaintenanceRecord])).join(","))].join("\r\n");
+}
+
+export function maintenanceRecordsFromCsv(csv: string): MaintenanceRecord[] {
+  const rows = parseCsvRows(csv);
+  const headers = rows.shift();
+  const expected = ["id", "vehicleId", "date", "odometerKm", "category", "cost", "provider", "notes"];
+  if (!headers || headers.join(",") !== expected.join(",")) throw new Error("CSV headers do not match the My Fuel maintenance-record format.");
+  if (rows.some((row) => row.length !== headers.length)) throw new Error("CSV contains a row with an unexpected number of columns.");
+  const records = rows.map(([rawId, rawVehicleId, date, odometerKm, category, cost, provider, notes]) => {
+    const id = decodeCsvText(rawId);
+    const vehicleId = decodeCsvText(rawVehicleId);
+    if (!id || !vehicleId) throw new Error("CSV contains an invalid maintenance record.");
+    return createMaintenanceRecord({
+      vehicleId,
+      date,
+      odometerKm: Number(odometerKm),
+      category: decodeCsvText(category),
+      cost: Number(cost),
+      provider: decodeCsvText(provider),
+      notes: decodeCsvText(notes),
+    }, id);
+  });
+  assertUniqueImportIds(records, "maintenance record");
   return records;
 }
 
