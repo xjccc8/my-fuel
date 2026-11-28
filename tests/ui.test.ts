@@ -409,7 +409,14 @@ describe("charging, maintenance, and fill-up UI", () => {
     const styles = readFileSync("src/styles.css", "utf8");
     expect(styles).toMatch(/button\s*\{[^}]*min-width:\s*44px/s);
     expect(styles).toMatch(/button\s*\{[^}]*min-height:\s*44px/s);
+    expect(styles).toMatch(/\.form input,\s*\.form select,\s*\.form textarea\s*\{[^}]*min-height:\s*44px/s);
+    expect(styles).toMatch(/\.form label\s*\{[^}]*height:\s*auto/s);
+    expect(styles).toMatch(/\.form label\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+    expect(styles).toMatch(/\.settings-panel label\s*\{[^}]*height:\s*auto[^}]*overflow-wrap:\s*anywhere/s);
+    expect(styles).toMatch(/\.filter-label\s*\{[^}]*height:\s*auto[^}]*overflow-wrap:\s*anywhere/s);
     expect(styles).toMatch(/\.delete\s*\{[^}]*min-width:\s*44px/s);
+    expect(styles).toMatch(/\.tabs button\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
+    expect(styles).toMatch(/\.tabs button\s*\{[^}]*white-space:\s*normal/s);
     expect(styles).toContain("env(safe-area-inset-bottom");
     expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
     expect(styles).toMatch(/min-width:\s*320px/);
