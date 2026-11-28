@@ -22,15 +22,19 @@ function parseList<T>(raw: string | null, label: string, parse: (value: unknown)
 
 export async function loadDatabase(): Promise<LocalData> {
   const snapshot = await readSnapshot();
-  if (snapshot !== undefined) {
-    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) ||
-        !Array.isArray(snapshot.vehicles) || !Array.isArray(snapshot.fillUps) || !Array.isArray(snapshot.expenses)) {
+  if (snapshot.exists) {
+    const value = snapshot.value;
+    if (!value || typeof value !== "object" || Array.isArray(value) ||
+        !Array.isArray((value as Record<string, unknown>).vehicles) ||
+        !Array.isArray((value as Record<string, unknown>).fillUps) ||
+        !Array.isArray((value as Record<string, unknown>).expenses)) {
       throw new Error("Saved local data is incomplete. Exported backups are not affected.");
     }
+    const stored = value as { vehicles: unknown[]; fillUps: unknown[]; expenses: unknown[] };
     const data = {
-      vehicles: snapshot.vehicles.map(parseVehicleRecord),
-      fillUps: snapshot.fillUps.map(parseFillUpRecord),
-      expenses: snapshot.expenses.map(parseExpenseRecord),
+      vehicles: stored.vehicles.map(parseVehicleRecord),
+      fillUps: stored.fillUps.map(parseFillUpRecord),
+      expenses: stored.expenses.map(parseExpenseRecord),
     };
     validateLocalData(data);
     return data;

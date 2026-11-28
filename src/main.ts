@@ -22,15 +22,19 @@ if (!root) throw new Error("Application root is missing.");
 const app = root;
 
 async function initialize(): Promise<void> {
+  app.innerHTML = `<main class="shell"><section class="content"><div class="empty"><h2>Loading your local data</h2></div></section></main>`;
   try {
     const storedData = await loadDatabase();
-    fillUps = storedData.fillUps;
-    expenses = storedData.expenses;
+    const nextFillUps = storedData.fillUps;
+    const nextExpenses = storedData.expenses;
     const storedVehicles = storedData.vehicles;
-    vehicles = syncVehicleOdometers(storedVehicles, fillUps);
-    if (vehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) {
-      await saveDatabase({ vehicles, fillUps, expenses });
+    const nextVehicles = syncVehicleOdometers(storedVehicles, nextFillUps);
+    if (nextVehicles.some((vehicle, index) => vehicle.currentOdometerKm !== storedVehicles[index]?.currentOdometerKm)) {
+      await saveDatabase({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
     }
+    vehicles = nextVehicles;
+    fillUps = nextFillUps;
+    expenses = nextExpenses;
     render();
   } catch (error) {
     app.innerHTML = `<main class="shell"><section class="content"><div class="empty"><h2>Unable to load your local data</h2><p>${escapeHtml(error instanceof Error ? error.message : "The saved database could not be opened.")}</p></div></section></main>`;
@@ -221,7 +225,7 @@ function chooseImport(format: "json" | "csv"): void {
         );
         await commitData({ vehicles: nextVehicles, fillUps: nextFillUps, expenses: nextExpenses });
       }
-      void initialize();
+      render();
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "The selected file could not be imported.");
     }
@@ -244,7 +248,7 @@ function chooseRecordImport(kind: "fill-ups" | "expenses"): void {
       if (imported.some((item) => !vehicles.some((vehicle) => vehicle.id === item.vehicleId))) throw new Error("CSV contains records for vehicles that are not in this device's local data.");
       const nextFillUps = kind === "fill-ups" ? [...importedFillUps, ...fillUps.filter((item) => !importedFillUps.some((incoming) => incoming.id === item.id))] : fillUps;
       const nextExpenses = kind === "expenses" ? [...importedExpenses, ...expenses.filter((item) => !importedExpenses.some((incoming) => incoming.id === item.id))] : expenses;
-      commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses: nextExpenses });
+      await commitData({ vehicles: syncVehicleOdometers(vehicles, nextFillUps), fillUps: nextFillUps, expenses: nextExpenses });
       render();
     } catch (error) { window.alert(error instanceof Error ? error.message : "The selected CSV could not be imported."); }
   };
@@ -260,4 +264,4 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => entities[char]);
 }
 
-render();
+void initialize();

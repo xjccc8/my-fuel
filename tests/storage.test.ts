@@ -90,6 +90,27 @@ describe("IndexedDB database persistence", () => {
     await expect(loadDatabase()).rejects.toThrow(/invalid vehicle record/);
   });
 
+  it("does not mistake a stored undefined snapshot for a missing snapshot", async () => {
+    storage.setItem("my-fuel:vehicles:v1", JSON.stringify([vehicle]));
+    const request = indexedDB.open("my-fuel-db", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("snapshot");
+    await new Promise<void>((resolve, reject) => {
+      request.onsuccess = () => {
+        const tx = request.result.transaction("snapshot", "readwrite");
+        tx.objectStore("snapshot").put(undefined, "v1");
+        tx.oncomplete = () => {
+          request.result.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+      request.onerror = () => reject(request.error);
+    });
+
+    await expect(loadDatabase()).rejects.toThrow(/incomplete/);
+    expect(storage.getItem("my-fuel:vehicles:v1")).not.toBeNull();
+  });
+
   it("retains the snapshot after a restart", async () => {
     const data = { vehicles: [vehicle], fillUps: [], expenses: [] };
     await saveDatabase(data);
