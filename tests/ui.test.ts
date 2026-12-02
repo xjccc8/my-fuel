@@ -202,11 +202,59 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.querySelector(".overview-trend")).toBeNull();
   });
 
+  it("shows economy on the closing full-tank record and explains partial-fill status", async () => {
+    const baseline = fillUpRecord(car.id, "fuel-baseline", "2026-01-01", 10000, 30, true);
+    const partial = fillUpRecord(car.id, "fuel-partial", "2026-01-05", 10500, 20, false);
+    const closing = fillUpRecord(car.id, "fuel-close", "2026-01-12", 11000, 20, true);
+    const incomplete = fillUpRecord(car.id, "fuel-incomplete", "2026-01-20", 11500, 12, false);
+    await startApp(data({ vehicles: [car], fillUps: [baseline, partial, closing, incomplete] }));
+    click('[data-tab="fuel"]');
+
+    const baselineRow = document.querySelector<HTMLElement>('[data-fill-up-id="fuel-baseline"]');
+    const partialRow = document.querySelector<HTMLElement>('[data-fill-up-id="fuel-partial"]');
+    const closingRow = document.querySelector<HTMLElement>('[data-fill-up-id="fuel-close"]');
+    const incompleteRow = document.querySelector<HTMLElement>('[data-fill-up-id="fuel-incomplete"]');
+    expect(closingRow?.querySelector(".interval-result")?.textContent).toContain("4.0 L/100 km");
+    expect(partialRow?.querySelector(".interval-result")).toBeNull();
+    expect(partialRow?.querySelector(".interval-status")?.textContent).toContain("Included in interval ending");
+    expect(baselineRow?.querySelector(".interval-result")).toBeNull();
+    expect(baselineRow?.querySelector(".interval-status")?.textContent).toContain("Baseline full-tank reading");
+    expect(incompleteRow?.querySelector(".interval-result")).toBeNull();
+    expect(incompleteRow?.querySelector(".interval-status")?.textContent).toContain("Still accumulating");
+  });
+
+  it("refreshes interval and lifetime economy after saving a closing fill-up", async () => {
+    const saved = vi.mocked(saveDatabase);
+    const baseline = fillUpRecord(car.id, "saved-baseline", "2026-01-01", 10000, 30, true);
+    const firstClosure = fillUpRecord(car.id, "saved-first-close", "2026-01-10", 11000, 15, true);
+    await startApp(data({ vehicles: [car], fillUps: [baseline, firstClosure] }));
+    click('[data-tab="fuel"]');
+    click('[data-action="add-fill-up"]');
+
+    const form = document.querySelector<HTMLFormElement>(".modal form")!;
+    setValue(form, "vehicleId", car.id);
+    setValue(form, "date", "2026-01-20");
+    setValue(form, "odometerKm", "12000");
+    setValue(form, "liters", "20");
+    setValue(form, "totalAmount", "20");
+    await submit(form);
+
+    expect(saved).toHaveBeenCalledOnce();
+    expect(saved.mock.calls[0][0].fillUps).toHaveLength(3);
+    expect(document.querySelectorAll(".interval-result")).toHaveLength(2);
+    expect(document.querySelector(".interval-result")?.textContent).toContain("2.0 L/100 km");
+    click('[data-tab="overview"]');
+    expect(document.querySelector(".economy-value")?.textContent).toBe("1.8 L/100 km");
+  });
+
   it("shows fill-ups without charging actions for non-compatible cars and offers charging for plug-ins", async () => {
     await startApp(data({ vehicles: [car, electricCar, plugInCar] }));
     click('[data-tab="fuel"]');
 
     expect(document.querySelector('[data-action="add-fill-up"]')).not.toBeNull();
+    expect(document.querySelector('[data-fuel-view="charging"]')).not.toBeNull();
+    expect(document.querySelector('[data-action="add-charging"]')).toBeNull();
+    click('[data-fuel-view="charging"]');
     expect(document.querySelector('[data-action="add-charging"]')).not.toBeNull();
     click('[data-action="add-charging"]');
     expect(document.querySelector(".modal")?.textContent).toContain("Add charging session");
@@ -231,6 +279,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     }, "maintained-plug-in");
     await startApp(data({ vehicles: [maintainedPlugIn] }));
     click('[data-tab="fuel"]');
+    click('[data-fuel-view="charging"]');
     click('[data-action="add-charging"]');
 
     let form = document.querySelector<HTMLFormElement>(".modal form")!;
@@ -305,6 +354,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     click('[data-tab="fuel"]');
 
     expect(document.querySelector('[data-action="add-charging"]')).toBeNull();
+    expect(document.querySelector('[data-fuel-view="charging"]')).toBeNull();
     expect(document.body.textContent).toContain("Charging is available for plug-in hybrid and electric vehicles");
   });
 
@@ -365,6 +415,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.body.textContent).not.toContain("15.0 L");
 
     click('[data-tab="fuel"]');
+    click('[data-fuel-view="charging"]');
     const chargingVehicle = document.querySelector<HTMLSelectElement>('[data-filter="chargingVehicle"]')!;
     chargingVehicle.value = plugInCar.id;
     chargingVehicle.dispatchEvent(new Event("change", { bubbles: true }));

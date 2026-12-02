@@ -112,3 +112,10 @@ h1, h2, h3, p { margin-top: 0; overflow-wrap: anywhere; } h1 { font-size: 2rem; 
 .support-card .edit { padding-left: 0; }
 @media (max-width: 760px) { .overview-layout { grid-template-columns: 1fr; }.overview-support { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 500px) { .overview-intro { align-items: stretch; flex-direction: column; }.overview-intro .primary { width: 100%; }.overview-metrics { align-items: flex-start; flex-direction: column; }.current-odometer { padding: 12px 0 0; border-left: 0; border-top: 1px solid var(--border); width: 100%; }.overview-support { grid-template-columns: 1fr; }.support-card { min-height: 0; } }
+.fuel-subnav { display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
+.fuel-subnav-button { min-height: 46px; padding: 10px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
+.fuel-subnav-button[aria-pressed="true"] { border-bottom-color: var(--olive-bright); color: var(--text); font-weight: 750; }
+.fuel-record { align-items: flex-start; }
+.interval-result { margin: 11px 0 0 !important; color: var(--olive-bright) !important; font-weight: 750; font-variant-numeric: tabular-nums; }
+.interval-status { margin-top: 5px !important; color: var(--muted) !important; font-size: .8rem; }
+.charging-availability { margin: 20px 0 0; }

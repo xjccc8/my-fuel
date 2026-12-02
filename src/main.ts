@@ -15,6 +15,7 @@ type RouteTarget = Tab | "costs";
 const primaryTabs: PrimaryTab[] = ["overview", "fuel", "garage", "insights"];
 let activeTab: Tab = "overview";
 let insightsView: "summary" | "costs" = "summary";
+let fuelView: "fill-ups" | "charging" = "fill-ups";
 let selectedVehicleId: string | null = null;
 let fillUps: FillUp[] = [];
 let expenses: Expense[] = [];
@@ -149,6 +150,13 @@ function render(): void {
     render();
     if (target === "costs") app.querySelector<HTMLHeadingElement>("h1")?.focus();
     else app.querySelector<HTMLButtonElement>(`[data-tab="${target}"]`)?.focus();
+  }));
+  app.querySelectorAll<HTMLButtonElement>("[data-fuel-view]").forEach((button) => button.addEventListener("click", () => {
+    const target = button.dataset.fuelView;
+    if (target !== "fill-ups" && target !== "charging") return;
+    fuelView = target;
+    render();
+    app.querySelector<HTMLButtonElement>(`[data-fuel-view="${target}"]`)?.focus();
   }));
   const vehicleSwitcher = app.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]');
   vehicleSwitcher?.addEventListener("change", () => {
@@ -286,16 +294,60 @@ function renderCars(): string {
 
 function renderFuelTab(): string {
   if (!vehicles.length) return `<div class="empty"><div class="empty-icon">⛽</div><h2>Connect a car first</h2><p>Add your vehicle once, then every fuel entry and charging session stays linked to it.</p><button class="primary" data-action="add-car">Add car</button><button class="secondary" data-tab="garage">View cars</button></div>`;
+  const compatibleVehicles = vehicles.filter((vehicle) => vehicle.powertrain === "plug-in-hybrid" || vehicle.powertrain === "electric");
+  const intervals = completedFuelIntervals(fillUps);
+  const intervalByFillUpId = new Map<string, FuelEconomyInterval>();
+  for (const interval of intervals) {
+    for (const fillUpId of interval.fillUpIds) {
+      if (fillUpId !== interval.startFillUpId) intervalByFillUpId.set(fillUpId, interval);
+    }
+  }
+  const fullTanksByVehicle = new Map<string, FillUp[]>();
+  for (const item of fillUps.filter((fillUp) => fillUp.fullTank)) {
+    const entries = fullTanksByVehicle.get(item.vehicleId) ?? [];
+    entries.push(item);
+    fullTanksByVehicle.set(item.vehicleId, entries);
+  }
+  const compareFillUps = (a: FillUp, b: FillUp) => a.date.localeCompare(b.date) || a.odometerKm - b.odometerKm;
+  const baselineFillUpIds = new Set<string>();
+  const latestFullTankByVehicle = new Map<string, FillUp>();
+  for (const [vehicleId, fullTanks] of fullTanksByVehicle) {
+    fullTanks.sort(compareFillUps);
+    if (fullTanks[0]) baselineFillUpIds.add(fullTanks[0].id);
+    if (fullTanks.at(-1)) latestFullTankByVehicle.set(vehicleId, fullTanks.at(-1)!);
+  }
+  const intervalStatus = (item: FillUp): string => {
+    const interval = intervalByFillUpId.get(item.id);
+    if (interval && item.id !== interval.endFillUpId) {
+      const endingFillUp = fillUps.find((fillUp) => fillUp.id === interval.endFillUpId);
+      return `Included in interval ending ${endingFillUp ? formatDate(endingFillUp.date) : "at the next full-tank fill-up"}.`;
+    }
+    if (interval) return "Completed full-to-full interval.";
+    if (item.fullTank) {
+      return baselineFillUpIds.has(item.id)
+        ? "Baseline full-tank reading; no economy yet."
+        : "No valid interval: the odometer must increase between full-tank readings.";
+    }
+    const baseline = fullTanksByVehicle.get(item.vehicleId)?.[0];
+    if (!baseline) return "Not included: log a full-tank reading to establish a baseline.";
+    const latestFullTank = latestFullTankByVehicle.get(item.vehicleId);
+    if (latestFullTank && compareFillUps(item, latestFullTank) > 0) {
+      return "Still accumulating toward the next full-tank interval.";
+    }
+    return "Not included in a valid full-to-full interval.";
+  };
   const records = fillUps
     .filter((item) => !filters.fillUpsVehicle || item.vehicleId === filters.fillUpsVehicle)
     .filter((item) => !filters.fillUpsMonth || item.date.slice(0, 7) === filters.fillUpsMonth)
-    .sort((a, b) => b.date.localeCompare(a.date));
-  const compatibleVehicles = vehicles.filter((vehicle) => vehicle.powertrain === "plug-in-hybrid" || vehicle.powertrain === "electric");
+    .sort((a, b) => b.date.localeCompare(a.date) || b.odometerKm - a.odometerKm);
   const sessions = chargingSessions
     .filter((item) => !filters.chargingVehicle || item.vehicleId === filters.chargingVehicle)
     .filter((item) => !filters.chargingMonth || item.date.slice(0, 7) === filters.chargingMonth)
     .sort((a, b) => b.date.localeCompare(a.date));
-  return `<section aria-labelledby="fuel-heading"><div class="section-heading"><div><p class="eyebrow">FUEL LOG</p><h2 id="fuel-heading">Fill-ups</h2><p class="muted">${records.length} fill-ups saved locally.</p></div><button class="primary" data-action="add-fill-up">＋ Add fill-up</button></div><div class="filters">${filterSelect("fillUpsVehicle", "Filter by car", `<option value="">All cars</option>${vehicleOptions(filters.fillUpsVehicle)}`, filters.fillUpsVehicle)}${filterSelect("fillUpsMonth", "Filter by period", monthOptions(fillUps, filters.fillUpsMonth), filters.fillUpsMonth)}</div>${records.length ? `<div class="cards">${records.map((record) => renderFillUpRecord(record)).join("")}</div>` : `<div class="empty compact"><h2>No fill-ups match these filters</h2><p>Add a fill-up to track your fuel history.</p></div>`}</section><section class="panel charging-log" aria-labelledby="charging-heading"><div class="section-heading"><div><p class="eyebrow">CHARGING LOG</p><h2 id="charging-heading">Charging sessions</h2><p class="muted">${chargingSessions.length} charging sessions saved locally.</p></div>${compatibleVehicles.length ? '<button class="primary" data-action="add-charging">＋ Add charging</button>' : ""}</div>${compatibleVehicles.length ? `<div class="filters">${filterSelect("chargingVehicle", "Filter by car", `<option value="">All compatible cars</option>${vehicleOptions(filters.chargingVehicle)}`, filters.chargingVehicle, compatibleVehicles)}${filterSelect("chargingMonth", "Filter by period", monthOptions(chargingSessions, filters.chargingMonth), filters.chargingMonth)}</div>${sessions.length ? `<div class="cards">${sessions.map((session) => renderChargingRecord(session)).join("")}</div>` : `<p class="muted">No charging sessions match these filters.</p>`}` : `<p class="muted">Charging is available for plug-in hybrid and electric vehicles. Add one to record charging sessions.</p>`}</section>`;
+  const navigation = `<div class="fuel-subnav" role="group" aria-label="Fuel record type"><button class="fuel-subnav-button" data-fuel-view="fill-ups" aria-pressed="${fuelView === "fill-ups"}">Fill-ups</button>${compatibleVehicles.length ? `<button class="fuel-subnav-button" data-fuel-view="charging" aria-pressed="${fuelView === "charging"}">Charging</button>` : ""}</div>`;
+  const fillUpPanel = `<section aria-labelledby="fuel-heading"><div class="section-heading"><div><p class="eyebrow">FUEL LOG</p><h2 id="fuel-heading">Fill-ups</h2><p class="muted">${records.length} fill-ups saved locally.</p></div><button class="primary" data-action="add-fill-up">＋ Add fill-up</button></div><div class="filters">${filterSelect("fillUpsVehicle", "Filter by car", `<option value="">All cars</option>${vehicleOptions(filters.fillUpsVehicle)}`, filters.fillUpsVehicle)}${filterSelect("fillUpsMonth", "Filter by period", monthOptions(fillUps, filters.fillUpsMonth), filters.fillUpsMonth)}</div>${records.length ? `<div class="cards">${records.map((record) => renderFillUpRecord(record, intervalByFillUpId.get(record.id), intervalStatus(record))).join("")}</div>` : `<div class="empty compact"><h2>No fill-ups match these filters</h2><p>Add a fill-up to track your fuel history.</p></div>`}</section>${compatibleVehicles.length ? "" : `<p class="muted charging-availability">Charging is available for plug-in hybrid and electric vehicles. Add one to record charging sessions.</p>`}`;
+  const chargingPanel = compatibleVehicles.length ? `<section aria-labelledby="charging-heading"><div class="section-heading"><div><p class="eyebrow">CHARGING LOG</p><h2 id="charging-heading">Charging sessions</h2><p class="muted">${sessions.length} charging sessions shown.</p></div><button class="primary" data-action="add-charging">＋ Add charging</button></div><div class="filters">${filterSelect("chargingVehicle", "Filter by car", `<option value="">All compatible cars</option>${vehicleOptions(filters.chargingVehicle)}`, filters.chargingVehicle, compatibleVehicles)}${filterSelect("chargingMonth", "Filter by period", monthOptions(chargingSessions, filters.chargingMonth), filters.chargingMonth)}</div>${sessions.length ? `<div class="cards">${sessions.map((session) => renderChargingRecord(session)).join("")}</div>` : `<p class="muted">No charging sessions match these filters.</p>`}</section>` : "";
+  return `${navigation}${fuelView === "charging" && compatibleVehicles.length ? chargingPanel : fillUpPanel}`;
 }
 
 function renderExpenses(): string {
@@ -311,9 +363,12 @@ function renderExpenses(): string {
   return `<section aria-labelledby="expenses-heading"><div class="section-heading"><div><p class="eyebrow">COST LOG</p><h2 id="expenses-heading">Expenses</h2><p class="muted">${records.length} expenses saved locally.</p></div><button class="primary" data-action="add-expense">＋ Add expense</button></div><section class="panel category-summary"><h2>Expense categories</h2>${categorySummary}</section><p class="muted maintenance-link">Maintenance is tracked separately in the service log; those records are not included in expense totals. <button class="edit" data-tab="garage">View maintenance log</button></p><div class="filters">${filterSelect("expensesVehicle", "Filter by car", `<option value="">All cars</option>${vehicleOptions(filters.expensesVehicle)}`, filters.expensesVehicle)}${filterSelect("expensesMonth", "Filter by period", monthOptions(expenses, filters.expensesMonth), filters.expensesMonth)}${filterSelect("expensesCategory", "Filter by category", categoryOptions(expenses, filters.expensesCategory), filters.expensesCategory)}</div>${records.length ? `<div class="cards">${records.map((record) => renderExpenseRecord(record)).join("")}</div>` : `<div class="empty compact"><h2>No expenses match these filters</h2><p>Add an expense or adjust the selected filters.</p></div>`}</section>`;
 }
 
-function renderFillUpRecord(item: FillUp): string {
+function renderFillUpRecord(item: FillUp, interval: FuelEconomyInterval | undefined, status: string): string {
   const vehicleName = vehicles.find((vehicle) => vehicle.id === item.vehicleId)?.name ?? "Unknown car";
-  return `<article class="card record"><div><h3>${formatVolume(item.liters)} · ${formatMoney(item.totalAmount)}</h3><p>${formatDate(item.date)} · ${escapeHtml(vehicleName)} · ${formatDistance(item.odometerKm)}</p></div><div class="card-actions"><button class="edit" data-edit-fill-up="${escapeHtml(item.id)}">Edit</button><button class="delete" data-delete-fill-up="${escapeHtml(item.id)}" aria-label="Delete fill-up">×</button></div></article>`;
+  const intervalResult = interval && item.id === interval.endFillUpId
+    ? `<p class="interval-result">${formatFuelEfficiency(100 / interval.kmPerLiter)} · ${formatDistance(interval.distanceKm)} · ${formatVolume(interval.liters)}</p>`
+    : "";
+  return `<article class="card record fuel-record" data-fill-up-id="${escapeHtml(item.id)}"><div><h3>${formatVolume(item.liters)} · ${formatMoney(item.totalAmount)}</h3><p>${formatDate(item.date)} · ${escapeHtml(vehicleName)} · ${formatDistance(item.odometerKm)}</p>${intervalResult}<p class="interval-status">${escapeHtml(status)}</p></div><div class="card-actions"><button class="edit" data-edit-fill-up="${escapeHtml(item.id)}">Edit</button><button class="delete" data-delete-fill-up="${escapeHtml(item.id)}" aria-label="Delete fill-up">×</button></div></article>`;
 }
 
 function renderExpenseRecord(item: Expense): string {
