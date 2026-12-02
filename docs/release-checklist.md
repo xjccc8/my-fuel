@@ -1,34 +1,28 @@
 # Release Checklist
 
-## Verified release scenario
+## Application checks
 
-- Created one combustion vehicle and one electric vehicle.
-- Recorded two full-tank fill-ups for the combustion vehicle.
-- Recorded a charging session for the electric vehicle.
-- Recorded an expense and a maintenance record.
-- Edited vehicle details and verified the edited values and calculated economy/service status.
-- Exported vehicle/CSV and JSON backup data from the browser UI.
-- Cleared browser storage to simulate a fresh profile.
-- Restored a validated JSON backup and verified both vehicles and their records returned.
-- Reloaded the production PWA while offline and verified the app shell and restored local data remained available.
+- [ ] Create a combustion vehicle and an electric vehicle.
+- [ ] Add two full-tank fill-ups for the combustion vehicle, plus charging, an expense, and maintenance records.
+- [ ] Edit vehicle details and confirm odometer, economy, and service status remain correct.
+- [ ] Export CSV and JSON files, clear browser storage, restore the JSON backup, and verify all records return.
+- [ ] Load the production PWA online, then reload it offline and confirm the app shell and local records are available.
 
-## Automated verification
+## Automated checks
 
-- `npm.cmd test`: 5 test files, 62 tests passed.
-- `npm.cmd run build`: TypeScript compilation and Vite production build passed.
-- `npm.cmd vite preview --host 127.0.0.1 --port 4173`: `/` and `/sw.js` both returned HTTP 200.
+- [ ] Run `npm test`.
+- [ ] Run `npm run build`.
+- [ ] Preview the production build with `npx vite preview --host 127.0.0.1 --port 4173`; verify `/` and `/sw.js` return HTTP 200.
 
-## Privacy and data integrity review
+## Privacy and data integrity
 
-- Source review found no personal-record fetch, analytics, telemetry, WebSocket, beacon, or server-side upload call.
-- Exports are browser-generated local downloads. JSON and CSV files must be handled as sensitive personal data.
-- The canonical database uses one IndexedDB snapshot and atomic transaction writes. Failed writes preserve the previous complete snapshot.
-- Backup previews validate schema, currency, IDs, and vehicle references before commit. CSV imports also validate record structure and references.
-- Failed imports and failed IndexedDB writes must leave prior snapshots intact; the storage and main-process tests cover these failure paths.
+- [ ] Confirm records stay in browser storage and are not uploaded.
+- [ ] Confirm backup and CSV imports validate data before applying changes.
+- [ ] Confirm failed imports or writes leave existing records intact.
+- [ ] Remind users that exports contain personal data and should be stored securely.
 
-## Release limitations
+## Known limitations
 
-- PWA/offline support caches the app shell and assets; it is not server-side availability or cross-device synchronization.
-- IndexedDB availability and data retention depend on the browser and browser-data settings.
-- Clearing site data, private browsing policies, storage eviction, device loss, or browser reset can remove local records.
-- Backups and CSV files do not encrypt personal data at rest. Users are responsible for secure storage and transfer.
+- Offline support caches the app shell. It does not provide server-side availability or cross-device sync.
+- Clearing site data, storage eviction, private browsing restrictions, or losing a device can remove records.
+- Backups and CSV exports are not encrypted by the app.

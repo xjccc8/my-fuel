@@ -1,38 +1,64 @@
 # My Fuel
 
-Phase 1 local-first vertical slice for the privacy-first vehicle tracker described in `..\MY_FUEL_MASTER_BLUEPRINT.md`.
+My Fuel is a local-first vehicle tracker for fuel, charging, expenses, and maintenance. It is a static Progressive Web App (PWA): no account or application server is required. Records stay in the browser and do not sync between devices.
 
-## Run
+## Run locally
 
-```powershell
-cd .\my-fuel
-npm install
+Prerequisites: Node.js and npm.
+
+1. Clone the repository and open its folder:
+
+   ```sh
+   git clone <repository-url>
+   cd my-fuel
+   ```
+
+2. Install dependencies:
+
+   ```sh
+   npm install
+   ```
+
+3. Start the development server:
+
+   ```sh
+   npm run dev
+   ```
+
+4. Open the local URL printed by Vite.
+
+Useful checks:
+
+```sh
 npm test
 npm run build
-npm run dev
 ```
 
-Vehicle, fill-up, expense, charging, and maintenance records are stored in browser IndexedDB. Existing legacy records remain supported through one-time migration from per-entity `localStorage` keys. The app has no account, API, telemetry, or server-side user-data storage. The app supports per-entity CSV export/import and versioned JSON backup/restore for all current local entities.
+The production build is written to `dist`.
 
-The local data layer stores one validated database snapshot so related changes and restores are written atomically. Existing per-entity localStorage data is migrated on first load. Backups and CSV imports are validated before they are merged, including record IDs and vehicle references. Fuel economy uses complete full-tank intervals, accumulates partial fill-ups between those intervals, and calculates each vehicle independently.
+## Publish online with Netlify
 
-## Offline and backup limitations
+This publishes the app so people can open it at a shared HTTPS URL. Each person still has their own browser data; publishing does not create shared accounts or synchronize records.
 
-- The app is installable as a PWA and uses a browser service worker and cache for offline app-shell reloads. It does not provide cross-device or server-side sync.
-- Vehicle, fill-up, expense, charging, maintenance, preferences, and backup data remain in browser storage; My Fuel has no account, telemetry, API, or personal-record network transmission.
-- The primary database is IndexedDB. Legacy per-entity localStorage records are migrated once; a failed migration or write leaves the prior snapshot intact.
-- JSON backups and CSV exports contain personal vehicle and record data. Keep exported files private and do not place them in a shared or unencrypted location.
-- Restores are all-or-nothing from the user's perspective: backup and CSV imports are previewed and validated before the canonical database snapshot is replaced or merged. Failed imports or writes leave prior snapshots intact.
-- Clearing browser data, uninstalling browser storage, or losing the device can remove local records. Back up before clearing app data or changing browsers.
+1. Push the project to a GitHub repository.
+2. Sign in to Netlify and choose **Add new site** or **Import an existing project**.
+3. Connect GitHub, select the repository, and configure:
+   - Build command: `npm run build`
+   - Publish directory: `dist`
+   - Base directory: leave blank
+4. Start the deployment and wait for the build to finish.
+5. Open the HTTPS URL Netlify provides and confirm the app loads. The PWA and offline app shell require a secure origin; Netlify provides HTTPS.
+6. Share that URL with users. To update the site, push changes to the connected repository branch; Netlify will build and publish them.
 
-Current local features:
+Deploy the app at the root of its domain, not in a subdirectory. Its manifest, service worker, and cached app assets use root paths.
 
-- Vehicle creation and confirmed deletion.
-- Fill-up and expense creation and confirmed deletion.
-- Local statistics for total cost, record counts, estimated L/100 km, lifetime distance, and lifetime km/L.
-- Cent-precision cost totals and calendar-month cost summaries.
-- Controlled oil-service types (full synthetic, semi-synthetic, conventional/mineral, high-mileage, EV/no engine oil, or other).
-- Vehicle odometers advance automatically to the highest recorded fill-up kilometre without lowering manual readings.
-- Per-vehicle lifetime odometer and economy summaries.
-- CSV portability for vehicles, fill-ups, and expenses.
-- Versioned JSON backup/restore with local vehicle-reference validation.
+## Data, privacy, and backups
+
+- Vehicle, fill-up, expense, charging, and maintenance records are stored in browser IndexedDB. Preferences use browser storage.
+- Data is tied to the browser and site origin. Another device, browser, or hosted URL has separate data.
+- The app has no account, analytics, telemetry, API, or server-side record storage.
+- The service worker caches the app shell for offline reloads after the app has loaded online.
+- Use the JSON backup and CSV tools to transfer or protect records. Exported files contain personal vehicle data; keep them private.
+- Clearing browser data, storage eviction, or losing a device can remove records. Back up before clearing data or changing browsers.
+
+Fuel economy is calculated from complete full-tank intervals for each vehicle. Partial fill-ups accumulate into the next completed interval; incomplete intervals do not show an estimate.
