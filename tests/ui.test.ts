@@ -62,6 +62,18 @@ function data(overrides: Partial<LocalData> = {}): LocalData {
   };
 }
 
+function fillUpRecord(
+  vehicleId: string,
+  id: string,
+  date: string,
+  odometerKm: number,
+  liters: number,
+  fullTank: boolean,
+  totalAmount = liters,
+) {
+  return createFillUp({ vehicleId, date, odometerKm, liters, totalAmount, fullTank, notes: "" }, id);
+}
+
 async function startApp(initial = data()): Promise<void> {
   vi.resetModules();
   vi.mocked(loadDatabaseSnapshot).mockResolvedValueOnce({ data: initial, revision: 0 });
@@ -101,6 +113,93 @@ describe("charging, maintenance, and fill-up UI", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it("shows vehicle lifetime and latest interval economy with recent fill-ups and a preselected action", async () => {
+    const fillUps = [
+      fillUpRecord(car.id, "daily-baseline", "2026-01-01", 10000, 31, true),
+      fillUpRecord(car.id, "daily-partial", "2026-01-05", 10500, 10, false),
+      fillUpRecord(car.id, "daily-close-1", "2026-01-12", 11000, 15, true),
+      fillUpRecord(car.id, "daily-close-2", "2026-01-20", 12000, 40, true),
+      fillUpRecord(plugInCar.id, "plugin-baseline", "2026-01-02", 5000, 32, true),
+      fillUpRecord(plugInCar.id, "plugin-close", "2026-01-15", 6000, 20, true),
+    ];
+    await startApp(data({ vehicles: [car, plugInCar], fillUps }));
+
+    const overview = document.querySelector<HTMLElement>(".overview-content");
+    expect(overview).not.toBeNull();
+    expect(overview?.textContent ?? "").toMatch(/lifetime fuel economy/i);
+    expect(overview?.querySelector(".economy-value")?.textContent).toBe("3.3 L/100 km");
+    expect(overview?.textContent).toContain("2 completed intervals");
+    expect(overview?.querySelector(".latest-interval-value")?.textContent).toBe("4.0 L/100 km");
+    expect(overview?.querySelector(".interval-comparison")?.textContent ?? "").toContain("37.5%");
+    expect(overview?.textContent).toContain("16,000 km");
+    expect(overview?.querySelector(".recent-fill-ups")?.textContent).toContain("15.0 L");
+    expect(overview?.querySelectorAll(".recent-fill-ups li")).toHaveLength(3);
+    expect(overview?.querySelector(".recent-fill-ups")?.textContent).not.toContain("20.0 L");
+    expect(overview?.querySelector(".overview-trend")).not.toBeNull();
+    expect(overview?.querySelector(".overview-trend figcaption")?.textContent).toContain("completed intervals");
+    expect(overview?.querySelector(".overview-support [data-tab=costs]")).not.toBeNull();
+    expect(overview?.querySelector(".overview-support [data-tab=garage]")).not.toBeNull();
+    expect(overview?.querySelectorAll(".overview-support .primary")).toHaveLength(0);
+    expect(overview?.querySelectorAll(".primary")).toHaveLength(1);
+
+    click('[data-action="add-fill-up"]');
+    expect(document.querySelector<HTMLSelectElement>(".modal select[name=vehicleId]")?.value).toBe(car.id);
+  });
+
+  it("switches Overview metrics and recent fill-ups without mixing vehicle data", async () => {
+    const fillUps = [
+      fillUpRecord(car.id, "daily-base-switch", "2026-01-01", 10000, 30, true),
+      fillUpRecord(car.id, "daily-close-switch", "2026-01-10", 11000, 20, true),
+      fillUpRecord(plugInCar.id, "plugin-base-switch", "2026-01-02", 5000, 30, true),
+      fillUpRecord(plugInCar.id, "plugin-close-switch", "2026-01-12", 6000, 40, true),
+    ];
+    await startApp(data({ vehicles: [car, plugInCar], fillUps }));
+
+    const switcher = document.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]');
+    if (switcher) {
+      switcher.value = plugInCar.id;
+      switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    const overview = document.querySelector<HTMLElement>(".overview-content");
+    expect(overview).not.toBeNull();
+    expect(overview?.querySelector(".economy-value")?.textContent).toBe("4.0 L/100 km");
+    expect(overview?.textContent).toContain("1 completed interval");
+    expect(overview?.textContent).toContain("8,000 km");
+    expect(overview?.querySelector(".recent-fill-ups")?.textContent).toContain("40.0 L");
+    expect(overview?.querySelector(".recent-fill-ups")?.textContent).not.toContain("20.0 L");
+    expect(overview?.querySelector(".interval-comparison")).toBeNull();
+    expect(overview?.querySelector(".overview-trend")).toBeNull();
+
+    click('[data-action="add-fill-up"]');
+    expect(document.querySelector<HTMLSelectElement>(".modal select[name=vehicleId]")?.value).toBe(plugInCar.id);
+  });
+
+  it("offers one clear add-car action on an empty Overview", async () => {
+    await startApp(data({ vehicles: [] }));
+
+    const emptyState = document.querySelector<HTMLElement>(".overview-empty");
+    expect(emptyState).not.toBeNull();
+    expect(emptyState?.textContent ?? "").toContain("Start with your first car");
+    expect(document.querySelectorAll('[data-action="add-car"]')).toHaveLength(1);
+    expect(document.querySelector(".overview-empty .economy-value")).toBeNull();
+  });
+
+  it("does not invent economy for baseline-only or incomplete intervals", async () => {
+    const baseline = fillUpRecord(car.id, "incomplete-baseline", "2026-01-01", 10000, 30, true);
+    const partial = fillUpRecord(car.id, "incomplete-partial", "2026-01-10", 10500, 12, false);
+
+    await startApp(data({ vehicles: [car], fillUps: [baseline] }));
+    expect(document.querySelector(".economy-value")?.textContent).toBe("—");
+    expect(document.querySelector(".overview-content")?.textContent ?? "").toContain("full-tank fill-up at a higher odometer");
+    expect(document.querySelector(".overview-trend")).toBeNull();
+
+    await startApp(data({ vehicles: [car], fillUps: [baseline, partial] }));
+    expect(document.querySelector(".economy-value")?.textContent).toBe("—");
+    expect(document.querySelector(".overview-content")?.textContent ?? "").toContain("Complete the current interval");
+    expect(document.querySelector(".overview-trend")).toBeNull();
   });
 
   it("shows fill-ups without charging actions for non-compatible cars and offers charging for plug-ins", async () => {
@@ -522,6 +621,11 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(styles).toMatch(/\.delete\s*\{[^}]*min-width:\s*44px/s);
     expect(styles).toMatch(/\.primary-nav button\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
     expect(styles).toMatch(/\.primary-nav button\s*\{[^}]*white-space:\s*normal/s);
+    const stackingOrder = (selector: string): number => {
+      const rule = styles.match(new RegExp(`${selector.replace(".", "\\.")}\\s*\\{[^}]*z-index:\\s*(\\d+)`, "s"));
+      return Number(rule?.[1] ?? 0);
+    };
+    expect(stackingOrder(".modal")).toBeGreaterThan(stackingOrder(".primary-nav"));
     expect(styles).toContain("env(safe-area-inset-bottom");
     expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
     expect(styles).toMatch(/min-width:\s*320px/);

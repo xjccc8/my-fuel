@@ -2,7 +2,7 @@
 
 import "./styles.css";
 import { parseBackup, serializeBackup, type LocalData } from "./backup";
-import { chargingSessionsFromCsv, chargingSessionsToCsv, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, lifetimeMetrics, maintenanceRecordsFromCsv, maintenanceRecordsToCsv, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, type ChargingSession, type Expense, type FillUp, type MaintenanceRecord, type Powertrain, type Vehicle, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
+import { chargingSessionsFromCsv, chargingSessionsToCsv, completedFuelIntervals, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, isOilType, lifetimeMetrics, maintenanceRecordsFromCsv, maintenanceRecordsToCsv, maintenanceStatus, oilTypeLabels, powertrainLabels, syncVehicleOdometers, type ChargingSession, type Expense, type FillUp, type FuelEconomyInterval, type MaintenanceRecord, type Powertrain, type Vehicle, vehiclesFromCsv, vehiclesToCsv, type VehicleInput } from "./core";
 import { convertDistance, convertEfficiency, convertEnergyEfficiency, convertVolume, deriveAnalytics } from "./analytics";
 import { mergeImportedData, previewJsonBackup } from "./portability";
 import { loadPreferences, resetPreferences, savePreferences, validatePreferences, type Preferences } from "./preferences";
@@ -130,7 +130,6 @@ function render(): void {
           <div class="topbar-heading"><p class="eyebrow">DRIVING COMPANION</p><h1 tabindex="-1">${tabLabel(activeTab)}</h1></div>
           <div class="topbar-controls">
             ${renderVehicleSwitcher()}
-            ${vehicles.length ? "" : '<button class="secondary compact-button" data-action="add-car">＋ Add car</button>'}
             <button class="profile-button" aria-label="Open profile and settings" data-action="open-settings"><span class="profile-icon">${profileIcon()}</span><span>Settings</span></button>
           </div>
           <p class="pwa-status" role="status" aria-live="polite"><span>${pwaStatus.online ? "Online" : "Offline"}</span><span class="pwa-update"> · ${pwaStatus.update === "available" ? "App update ready" : pwaStatus.update === "ready" ? "App shell ready" : pwaStatus.update === "checking" ? "Checking for updates" : "Updates unavailable"}</span>${pwaStatus.update === "available" ? '<button class="pwa-update-button" data-action="apply-update">Reload to update</button>' : ""}</p>
@@ -201,7 +200,7 @@ function render(): void {
 }
 
 function renderTab(): string {
-  if (activeTab === "overview") return renderStats();
+  if (activeTab === "overview") return renderOverview();
   if (activeTab === "fuel") return renderFuelTab();
   if (activeTab === "insights") return insightsView === "costs" ? renderExpenses() : renderStats();
   if (activeTab === "garage") return renderCars();
@@ -347,6 +346,97 @@ function monthOptions(records: Array<{ date: string }>, selected: string): strin
 function categoryOptions(records: Array<{ category: string }>, selected: string): string {
   const categories = [...new Set(records.map((record) => record.category))].sort((a, b) => a.localeCompare(b));
   return `<option value="">All categories</option>${categories.map((category) => `<option value="${escapeHtml(category)}" ${selected === category ? "selected" : ""}>${escapeHtml(category)}</option>`).join("")}`;
+}
+
+function renderOverview(): string {
+  if (!vehicles.length) {
+    return `<section class="overview-empty empty"><p class="eyebrow">YOUR OVERVIEW</p><h2>Start with your first car</h2><p>Add a vehicle to begin tracking fuel economy, costs, and service history.</p><button class="primary" data-action="add-car">Add your first car</button></section>`;
+  }
+
+  const vehicle = vehicles.find((item) => item.id === selectedVehicleId) ?? vehicles[0];
+  const vehicleFillUps = fillUps
+    .filter((item) => item.vehicleId === vehicle.id)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.odometerKm - a.odometerKm);
+  const intervals = completedFuelIntervals(fillUps, vehicle.id);
+  const lifetime = lifetimeMetrics(fillUps, vehicle.id);
+  const latest = intervals[intervals.length - 1];
+  const previous = intervals[intervals.length - 2];
+  const latestFillUp = latest && vehicleFillUps.find((item) => item.id === latest.endFillUpId);
+  const comparison = latest && previous
+    ? overviewIntervalComparison(previous, latest)
+    : "";
+  const hasFullTankBaseline = vehicleFillUps.some((item) => item.fullTank);
+  const newestFirst = vehicleFillUps;
+  const lastFullTankIndex = newestFirst.findIndex((item) => item.fullTank);
+  const hasPendingPartial = lastFullTankIndex > 0 && newestFirst.slice(0, lastFullTankIndex).some((item) => !item.fullTank);
+  const economyGuidance = !hasFullTankBaseline
+    ? "Log a full-tank fill-up to establish your baseline."
+    : hasPendingPartial
+      ? "Complete the current interval with a full-tank fill-up at a higher odometer reading."
+      : "Log another full-tank fill-up at a higher odometer reading to complete an interval.";
+  const economyValue = lifetime.kmPerLiter === null ? "—" : formatFuelEfficiency(100 / lifetime.kmPerLiter);
+  const intervalCount = intervals.length === 1 ? "1 completed interval" : `${intervals.length} completed intervals`;
+  const recentFillUps = vehicleFillUps.slice(0, 3);
+  const recentMarkup = recentFillUps.length
+    ? recentFillUps.map((item) => `<li><div><strong>${formatVolume(item.liters)}</strong><span>${formatDate(item.date)} · ${item.fullTank ? "Full tank" : "Partial fill"}</span></div><span>${formatMoney(item.totalAmount)}</span></li>`).join("")
+    : `<li class="recent-empty">Your recent fill-ups will appear here.</li>`;
+  const vehicleExpenses = expenses.filter((item) => item.vehicleId === vehicle.id);
+  const loggedCosts = vehicleFillUps.reduce((total, item) => total + item.totalAmount, 0) +
+    vehicleExpenses.reduce((total, item) => total + item.amount, 0);
+  const service = vehicleMaintenanceStatus(vehicle);
+  const serviceSummary = service.remainingKm === null
+    ? service.label
+    : service.remainingKm <= 0
+      ? `${service.label} · ${formatDistance(Math.abs(service.remainingKm))} overdue`
+      : `${formatDistance(service.remainingKm)} remaining`;
+  const trend = intervals.length >= 2 ? renderOverviewTrend(intervals) : "";
+
+  return `<section class="overview-content" aria-labelledby="overview-vehicle-heading">
+    <div class="overview-intro"><div><p class="eyebrow">YOUR VEHICLE</p><h2 id="overview-vehicle-heading">${escapeHtml(vehicle.name)}</h2><p class="muted">${escapeHtml(vehicle.type)} · ${vehicle.year} · ${powertrainLabels[vehicle.powertrain]}</p></div><button class="primary" data-action="add-fill-up" data-vehicle-id="${escapeHtml(vehicle.id)}">＋ Log fill-up</button></div>
+    <div class="overview-layout">
+      <div class="overview-main">
+        <section class="panel economy-panel" aria-label="Fuel economy">
+          <div class="overview-metrics"><div><p class="eyebrow">LIFETIME FUEL ECONOMY</p><strong class="economy-value">${economyValue}</strong><span class="completed-interval-count">${intervalCount}</span></div><div class="current-odometer"><span>Current odometer</span><strong>${formatDistance(currentOdometerKm(vehicle, fillUps, chargingSessions))}</strong></div></div>
+          ${latest ? `<div class="latest-interval"><div><p class="eyebrow">LATEST COMPLETED INTERVAL</p><strong class="latest-interval-value">${formatFuelEfficiency(100 / latest.kmPerLiter)}</strong><span>${formatDistance(latest.distanceKm)} · ${formatVolume(latest.liters)}</span></div><div class="latest-interval-date">${latestFillUp ? formatDate(latestFillUp.date) : ""}</div>${comparison}</div>` : `<p class="economy-guidance">${economyGuidance}</p>`}
+          ${trend}
+        </section>
+        <section class="panel recent-panel"><div class="section-heading"><div><p class="eyebrow">FUEL HISTORY</p><h2>Recent fill-ups</h2></div><button class="edit" data-tab="fuel">View fuel history</button></div><ul class="recent-fill-ups">${recentMarkup}</ul></section>
+      </div>
+      <aside class="overview-support" aria-label="Vehicle cost and service context">
+        <section class="panel support-card"><div><p class="eyebrow">FUEL & EXPENSES</p><h2>Logged costs</h2><strong>${formatMoney(loggedCosts)}</strong><p class="muted">Fuel and expenses; service costs are tracked separately.</p></div><button class="edit" data-tab="costs">View costs</button></section>
+        <section class="panel support-card"><div><p class="eyebrow">SERVICE</p><h2>Maintenance</h2><strong>${escapeHtml(serviceSummary)}</strong></div><button class="edit" data-tab="garage">View garage</button></section>
+      </aside>
+    </div>
+  </section>`;
+}
+
+function overviewIntervalComparison(previous: FuelEconomyInterval, latest: FuelEconomyInterval): string {
+  const change = ((latest.kmPerLiter - previous.kmPerLiter) / previous.kmPerLiter) * 100;
+  const summary = change === 0
+    ? "No change vs previous interval"
+    : `Efficiency ${change > 0 ? "up" : "down"} ${Math.abs(change).toFixed(1)}% vs previous interval`;
+  return `<p class="interval-comparison">${summary}</p>`;
+}
+
+function renderOverviewTrend(intervals: FuelEconomyInterval[]): string {
+  const recentIntervals = intervals.slice(-6);
+  const minimum = Math.min(...recentIntervals.map((item) => item.kmPerLiter));
+  const range = Math.max(...recentIntervals.map((item) => item.kmPerLiter)) - minimum || 1;
+  const points = recentIntervals.map((item, index) => {
+    const x = 8 + (index / (recentIntervals.length - 1)) * 184;
+    const y = 42 - ((item.kmPerLiter - minimum) / range) * 32;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+  const latest = recentIntervals[recentIntervals.length - 1];
+  const previous = recentIntervals[recentIntervals.length - 2];
+  return `<figure class="overview-trend"><svg viewBox="0 0 200 50" aria-hidden="true" focusable="false"><polyline points="${points}"/><circle cx="${points.split(" ").at(-1)?.split(",")[0]}" cy="${points.split(" ").at(-1)?.split(",")[1]}" r="3"/></svg><figcaption><span>Recent fuel economy</span><strong>${recentIntervals.length} completed intervals · ${formatFuelEfficiency(100 / latest.kmPerLiter)} latest · ${overviewIntervalComparisonText(previous, latest)}</strong></figcaption></figure>`;
+}
+
+function overviewIntervalComparisonText(previous: FuelEconomyInterval, latest: FuelEconomyInterval): string {
+  const change = ((latest.kmPerLiter - previous.kmPerLiter) / previous.kmPerLiter) * 100;
+  return change === 0
+    ? "no change from previous"
+    : `${change > 0 ? "up" : "down"} ${Math.abs(change).toFixed(1)}% from previous`;
 }
 
 function renderStats(): string {
