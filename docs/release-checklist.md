@@ -11,10 +11,16 @@
 - Cleared browser storage to simulate a fresh profile.
 - Restored a validated JSON backup and verified both vehicles and their records returned.
 - Reloaded the production PWA while offline and verified the app shell and restored local data remained available.
+- Switched the active car on Overview and opened a vehicle's Overview directly from Garage.
+- Verified the Fuel charging view, Insights cost view, and Settings backup controls remain reachable.
+- Changed between light and dark themes and verified each applied.
+- Inspected Overview, Fuel, Garage, Insights, and Settings at 320, 390, 768, 1024, and 1440 CSS px; document width did not exceed the viewport.
+- Confirmed full-to-full economy is tied to the closing fill-up, partial fills are included in the interval, and unfinished intervals do not show estimates.
+- Cleared the temporary browser records created for this verification.
 
 ## Automated verification
 
-- `npm.cmd test`: 5 test files, 62 tests passed.
+- `npm.cmd test`: 5 test files, 84 tests passed.
 - `npm.cmd run build`: TypeScript compilation and Vite production build passed.
 - `npm.cmd vite preview --host 127.0.0.1 --port 4173`: `/` and `/sw.js` both returned HTTP 200.
 

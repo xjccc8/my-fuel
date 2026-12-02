@@ -516,6 +516,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.querySelector(".analytics-section")?.textContent).toContain("2026-11");
     expect(document.querySelector(".category-grid")?.textContent).toContain("Fuel");
     expect(document.querySelector(".category-grid")?.textContent).toContain("Parking");
+    expect(document.querySelector(".comparison-card")).not.toBeNull();
     expect([...document.querySelectorAll<HTMLElement>(".analytics-section")][2]?.textContent).toContain("TCO Daily");
     expect(document.body.textContent).toContain("₱0.07 per km across vehicles included in TCO");
   });
@@ -648,7 +649,7 @@ describe("charging, maintenance, and fill-up UI", () => {
   });
 
   it("keeps every navigation tab and action control accessibly named", async () => {
-    await startApp(data({ vehicles: [car] }));
+    await startApp(data({ vehicles: [car, plugInCar] }));
 
     const navigation = document.querySelector<HTMLElement>(".primary-nav");
     expect(navigation?.getAttribute("aria-label")).toBe("Primary navigation");
@@ -661,6 +662,11 @@ describe("charging, maintenance, and fill-up UI", () => {
     fuelButton.focus();
     fuelButton.click();
     expect([...document.querySelectorAll(".primary-nav [aria-current=page]")].map((button) => button.textContent?.trim())).toEqual(["Fuel"]);
+    const fuelSubviewButtons = [...document.querySelectorAll<HTMLButtonElement>(".fuel-subnav-button")];
+    expect(fuelSubviewButtons.map((button) => button.textContent?.trim())).toEqual(["Fill-ups", "Charging"]);
+    expect(fuelSubviewButtons.find((button) => button.getAttribute("aria-pressed") === "true")?.textContent?.trim()).toBe("Fill-ups");
+    fuelSubviewButtons[1].click();
+    expect(document.querySelector('[data-fuel-view="charging"]')?.getAttribute("aria-pressed")).toBe("true");
     const settingsButton = document.querySelector<HTMLButtonElement>('[data-action="open-settings"]')!;
     settingsButton.focus();
     settingsButton.click();
@@ -776,6 +782,10 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(styles).toMatch(/\.delete\s*\{[^}]*min-width:\s*44px/s);
     expect(styles).toMatch(/\.primary-nav button\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
     expect(styles).toMatch(/\.primary-nav button\s*\{[^}]*white-space:\s*normal/s);
+    expect(styles).toMatch(/\.fuel-subnav-button\s*\{[^}]*min-height:\s*46px/s);
+    expect(styles).toMatch(/\.comparison-card\s*\{[^}]*min-width:\s*0[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto/s);
+    expect(styles).toContain(':root[data-theme="light"]');
+    expect(styles).toContain('@media (prefers-reduced-motion: reduce)');
     const stackingOrder = (selector: string): number => {
       const rule = styles.match(new RegExp(`${selector.replace(".", "\\.")}\\s*\\{[^}]*z-index:\\s*(\\d+)`, "s"));
       return Number(rule?.[1] ?? 0);
