@@ -1,4 +1,5 @@
 import type { LocalData } from "./backup";
+import { completedFuelIntervals } from "./core";
 import { isCurrencyCode, type Preferences } from "./preferences";
 
 const KM_PER_MILE = 1.609344;
@@ -66,35 +67,10 @@ interface IntervalTotals {
 }
 
 function fuelIntervals(records: LocalData["fillUps"], vehicleId?: string): IntervalTotals {
-  const grouped = new Map<string, LocalData["fillUps"]>();
-  for (const record of records) {
-    if (vehicleId && record.vehicleId !== vehicleId) continue;
-    const group = grouped.get(record.vehicleId) ?? [];
-    group.push(record);
-    grouped.set(record.vehicleId, group);
-  }
-  const totals = { distanceKm: 0, quantity: 0 };
-  for (const group of grouped.values()) {
-    group.sort((a, b) => a.date.localeCompare(b.date) || a.odometerKm - b.odometerKm);
-    let previousFull: (typeof group)[number] | null = null;
-    let liters = 0;
-    for (const record of group) {
-      if (!previousFull) {
-        if (record.fullTank) previousFull = record;
-        continue;
-      }
-      liters += record.liters;
-      if (!record.fullTank) continue;
-      const distance = record.odometerKm - previousFull.odometerKm;
-      if (distance > 0 && liters > 0) {
-        totals.distanceKm += distance;
-        totals.quantity += liters;
-      }
-      previousFull = record;
-      liters = 0;
-    }
-  }
-  return totals;
+  return completedFuelIntervals(records, vehicleId).reduce((totals, interval) => ({
+    distanceKm: totals.distanceKm + interval.distanceKm,
+    quantity: totals.quantity + interval.liters,
+  }), { distanceKm: 0, quantity: 0 });
 }
 
 function chargingIntervals(records: LocalData["chargingSessions"], vehicleId?: string): IntervalTotals {

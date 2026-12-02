@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { averageConsumption, chargingSessionsFromCsv, chargingSessionsToCsv, costsForMonth, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, encodeCsvCell, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, lifetimeMetrics, maintenanceRecordsFromCsv, maintenanceRecordsToCsv, maintenanceStatus, parseChargingSessionRecord, parseMaintenanceRecord, syncVehicleOdometers, totalCost, validateVehicle, vehiclesFromCsv, vehiclesToCsv } from "../src/core";
+import { averageConsumption, chargingSessionsFromCsv, chargingSessionsToCsv, costsForMonth, createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle, currentOdometerKm, encodeCsvCell, expensesFromCsv, expensesToCsv, fillUpsFromCsv, fillUpsToCsv, lifetimeMetrics, maintenanceRecordsFromCsv, maintenanceRecordsToCsv, maintenanceStatus, parseChargingSessionRecord, parseMaintenanceRecord, syncVehicleOdometers, totalCost, validateVehicle, vehiclesFromCsv, vehiclesToCsv, completedFuelIntervals } from "../src/core";
 import { parseBackup, serializeBackup } from "../src/backup";
 import { mergeImportedData, previewJsonBackup } from "../src/portability";
 import { DEFAULT_PREFERENCES, loadPreferences, parsePreferences, resetPreferences, savePreferences, validatePreferences } from "../src/preferences";
 import { convertDistance, convertEfficiency, convertEnergyEfficiency, convertVolume, deriveAnalytics } from "../src/analytics";
+
+function intervalFillUp(id: string, vehicleId: string, date: string, odometerKm: number, liters: number, fullTank: boolean) {
+  return createFillUp({ vehicleId, date, odometerKm, liters, totalAmount: liters, fullTank, notes: "" }, id);
+}
 
 describe("vehicle domain", () => {
   it("requires a name and type", () => {
@@ -77,6 +81,96 @@ describe("vehicle domain", () => {
     expect(currentOdometerKm(vehicle, records)).toBe(1300);
     expect(lifetimeMetrics(records, vehicle.id)).toMatchObject({ distanceKm: 300, liters: 30, kmPerLiter: 10 });
     expect(syncVehicleOdometers([vehicle], records)[0].currentOdometerKm).toBe(1300);
+  });
+  it("derives completed intervals including partial-fill liters and source record IDs", () => {
+    const records = [
+      intervalFillUp("start", "v", "2026-01-01", 1000, 10, true),
+      intervalFillUp("partial", "v", "2026-01-05", 1100, 8, false),
+      intervalFillUp("end", "v", "2026-01-10", 1200, 12, true),
+    ];
+
+    expect(completedFuelIntervals(records)).toEqual([{
+      vehicleId: "v",
+      startFillUpId: "start",
+      endFillUpId: "end",
+      fillUpIds: ["start", "partial", "end"],
+      distanceKm: 200,
+      liters: 20,
+      kmPerLiter: 10,
+    }]);
+  });
+  it("keeps interleaved same-day vehicle intervals separate", () => {
+    const date = "2026-02-01";
+    const records = [
+      intervalFillUp("a-start", "a", date, 1000, 10, true),
+      intervalFillUp("b-start", "b", date, 50000, 15, true),
+      intervalFillUp("a-partial", "a", date, 1100, 8, false),
+      intervalFillUp("b-partial", "b", date, 50100, 25, false),
+      intervalFillUp("a-end", "a", date, 1200, 12, true),
+      intervalFillUp("b-end", "b", date, 50200, 15, true),
+    ];
+
+    expect(completedFuelIntervals(records)).toEqual([
+      {
+        vehicleId: "a",
+        startFillUpId: "a-start",
+        endFillUpId: "a-end",
+        fillUpIds: ["a-start", "a-partial", "a-end"],
+        distanceKm: 200,
+        liters: 20,
+        kmPerLiter: 10,
+      },
+      {
+        vehicleId: "b",
+        startFillUpId: "b-start",
+        endFillUpId: "b-end",
+        fillUpIds: ["b-start", "b-partial", "b-end"],
+        distanceKm: 200,
+        liters: 40,
+        kmPerLiter: 5,
+      },
+    ]);
+  });
+  it("omits a baseline and an unfinished interval", () => {
+    const baseline = intervalFillUp("baseline", "v", "2026-03-01", 1000, 10, true);
+    const partial = intervalFillUp("partial", "v", "2026-03-05", 1100, 8, false);
+
+    expect(completedFuelIntervals([baseline])).toEqual([]);
+    expect(completedFuelIntervals([baseline, partial])).toEqual([]);
+  });
+  it("skips non-positive distances and uses each closing full tank as the next baseline", () => {
+    const records = [
+      intervalFillUp("start", "v", "2026-04-01", 1000, 10, true),
+      intervalFillUp("before-equal", "v", "2026-04-02", 1050, 4, false),
+      intervalFillUp("equal-close", "v", "2026-04-03", 1000, 7, true),
+      intervalFillUp("after-equal", "v", "2026-04-04", 1050, 5, false),
+      intervalFillUp("valid-close", "v", "2026-04-05", 1100, 7, true),
+      intervalFillUp("before-decrease", "v", "2026-04-06", 1150, 3, false),
+      intervalFillUp("decrease-close", "v", "2026-04-07", 1050, 8, true),
+      intervalFillUp("after-decrease", "v", "2026-04-08", 1100, 6, false),
+      intervalFillUp("final-close", "v", "2026-04-09", 1200, 9, true),
+    ];
+
+    expect(completedFuelIntervals(records)).toEqual([
+      {
+        vehicleId: "v",
+        startFillUpId: "equal-close",
+        endFillUpId: "valid-close",
+        fillUpIds: ["equal-close", "after-equal", "valid-close"],
+        distanceKm: 100,
+        liters: 12,
+        kmPerLiter: 100 / 12,
+      },
+      {
+        vehicleId: "v",
+        startFillUpId: "decrease-close",
+        endFillUpId: "final-close",
+        fillUpIds: ["decrease-close", "after-decrease", "final-close"],
+        distanceKm: 150,
+        liters: 15,
+        kmPerLiter: 10,
+      },
+    ]);
   });
   it("derives synced odometers from fill-ups and charging without lowering manual readings", () => {
     const vehicle = createVehicle({ name: "Electric", type: "EV", year: 2025, notes: "", powertrain: "electric", tcoEnabled: false, currentOdometerKm: 1200 }, "shared-odometer");
@@ -214,6 +308,27 @@ describe("local backup", () => {
       expect(convertEfficiency(8, "kmL")).toBe(12.5);
       expect(convertEfficiency(8, "mpg")).toBeCloseTo(29.4018, 3);
       expect(convertEnergyEfficiency(18, "miKwh")).toBeCloseTo(3.451, 2);
+    });
+
+    it("keeps analytics distance and weighted fuel economy based on completed intervals", () => {
+      const vehicle = createVehicle({ name: "Daily", type: "Sedan", year: 2025, notes: "", powertrain: "combustion", tcoEnabled: false }, "analytics-interval-car");
+      const fillUps = [
+        intervalFillUp("baseline", vehicle.id, "2026-01-01", 1000, 10, true),
+        intervalFillUp("first-close", vehicle.id, "2026-01-10", 1200, 12, true),
+        intervalFillUp("second-close", vehicle.id, "2026-01-20", 1500, 12, true),
+      ];
+
+      const summary = deriveAnalytics({
+        vehicles: [vehicle],
+        fillUps,
+        expenses: [],
+        chargingSessions: [],
+        maintenanceRecords: [],
+        currency: DEFAULT_PREFERENCES.currency,
+      }, DEFAULT_PREFERENCES);
+
+      expect(summary.distanceKm).toBe(500);
+      expect(summary.fuelEfficiencyL100Km).toBe(4.8);
     });
 
     it("derives complete interval kWh/100 km and cost per distance", () => {

@@ -51,6 +51,16 @@ export interface FillUp {
   notes: string;
 }
 
+export interface FuelEconomyInterval {
+  vehicleId: string;
+  startFillUpId: string;
+  endFillUpId: string;
+  fillUpIds: string[];
+  distanceKm: number;
+  liters: number;
+  kmPerLiter: number;
+}
+
 export interface Expense {
   id: string;
   vehicleId: string;
@@ -228,7 +238,7 @@ export function totalCost(fillUps: FillUp[], expenses: Expense[]): number {
   return cents / 100;
 }
 
-function fullTankTotals(fillUps: FillUp[], vehicleId?: string): { distanceKm: number; liters: number } {
+export function completedFuelIntervals(fillUps: FillUp[], vehicleId?: string): FuelEconomyInterval[] {
   const grouped = new Map<string, FillUp[]>();
   for (const fillUp of fillUps) {
     if (vehicleId && fillUp.vehicleId !== vehicleId) continue;
@@ -236,29 +246,48 @@ function fullTankTotals(fillUps: FillUp[], vehicleId?: string): { distanceKm: nu
     records.push(fillUp);
     grouped.set(fillUp.vehicleId, records);
   }
-  let distanceKm = 0;
-  let liters = 0;
+  const intervals: FuelEconomyInterval[] = [];
   for (const records of grouped.values()) {
     records.sort((a, b) => a.date.localeCompare(b.date) || a.odometerKm - b.odometerKm);
     let previousFull: FillUp | null = null;
     let litersSinceFull = 0;
+    let fillUpIds: string[] = [];
     for (const record of records) {
       if (!previousFull) {
-        if (record.fullTank) previousFull = record;
+        if (record.fullTank) {
+          previousFull = record;
+          fillUpIds = [record.id];
+        }
         continue;
       }
       litersSinceFull += record.liters;
+      fillUpIds.push(record.id);
       if (!record.fullTank) continue;
       const intervalDistance = record.odometerKm - previousFull.odometerKm;
       if (intervalDistance > 0 && litersSinceFull > 0) {
-        distanceKm += intervalDistance;
-        liters += litersSinceFull;
+        intervals.push({
+          vehicleId: record.vehicleId,
+          startFillUpId: previousFull.id,
+          endFillUpId: record.id,
+          fillUpIds: [...fillUpIds],
+          distanceKm: intervalDistance,
+          liters: litersSinceFull,
+          kmPerLiter: intervalDistance / litersSinceFull,
+        });
       }
       previousFull = record;
       litersSinceFull = 0;
+      fillUpIds = [record.id];
     }
   }
-  return { distanceKm, liters };
+  return intervals;
+}
+
+function fullTankTotals(fillUps: FillUp[], vehicleId?: string): { distanceKm: number; liters: number } {
+  return completedFuelIntervals(fillUps, vehicleId).reduce((totals, interval) => ({
+    distanceKm: totals.distanceKm + interval.distanceKm,
+    liters: totals.liters + interval.liters,
+  }), { distanceKm: 0, liters: 0 });
 }
 
 export function averageConsumption(fillUps: FillUp[], vehicleId?: string): number | null {
