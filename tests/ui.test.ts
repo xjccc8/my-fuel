@@ -223,6 +223,18 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(incompleteRow?.querySelector(".interval-status")?.textContent).toContain("Still accumulating");
   });
 
+  it("explains when a tied partial and full-tank reading makes interval order ambiguous", async () => {
+    const baseline = fillUpRecord(car.id, "tied-baseline", "2026-01-01", 10000, 30, true);
+    const partial = fillUpRecord(car.id, "tied-partial", "2026-01-10", 10500, 12, false);
+    const closing = fillUpRecord(car.id, "tied-close", "2026-01-10", 10500, 20, true);
+    await startApp(data({ vehicles: [car], fillUps: [baseline, partial, closing] }));
+    click('[data-tab="fuel"]');
+
+    const closingRow = document.querySelector<HTMLElement>('[data-fill-up-id="tied-close"]');
+    expect(closingRow?.querySelector(".interval-result")).toBeNull();
+    expect(closingRow?.querySelector(".interval-status")?.textContent).toContain("check that fill-ups are ordered");
+  });
+
   it("refreshes interval and lifetime economy after saving a closing fill-up", async () => {
     const saved = vi.mocked(saveDatabase);
     const baseline = fillUpRecord(car.id, "saved-baseline", "2026-01-01", 10000, 30, true);

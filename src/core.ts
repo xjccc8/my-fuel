@@ -249,22 +249,44 @@ export function completedFuelIntervals(fillUps: FillUp[], vehicleId?: string): F
   const intervals: FuelEconomyInterval[] = [];
   for (const records of grouped.values()) {
     records.sort((a, b) => a.date.localeCompare(b.date) || a.odometerKm - b.odometerKm);
+    // Without timestamps, tied fills at a full-tank boundary can alter either adjacent interval.
+    const ambiguouslyOrdered = new Set<FillUp>();
+    for (let start = 0; start < records.length;) {
+      let end = start + 1;
+      let hasFullTank = records[start].fullTank;
+      while (end < records.length
+        && records[end].date === records[start].date
+        && records[end].odometerKm === records[start].odometerKm) {
+        hasFullTank ||= records[end].fullTank;
+        end += 1;
+      }
+      if (hasFullTank && end - start > 1) {
+        for (let index = start; index < end; index += 1) ambiguouslyOrdered.add(records[index]);
+      }
+      start = end;
+    }
     let previousFull: FillUp | null = null;
     let litersSinceFull = 0;
     let fillUpIds: string[] = [];
+    let ambiguousCarry = false;
     for (const record of records) {
       if (!previousFull) {
         if (record.fullTank) {
           previousFull = record;
           fillUpIds = [record.id];
         }
+        if (ambiguouslyOrdered.has(record)) ambiguousCarry = true;
         continue;
       }
       litersSinceFull += record.liters;
       fillUpIds.push(record.id);
-      if (!record.fullTank) continue;
+      if (!record.fullTank) {
+        if (ambiguouslyOrdered.has(record)) ambiguousCarry = true;
+        continue;
+      }
       const intervalDistance = record.odometerKm - previousFull.odometerKm;
-      if (intervalDistance > 0 && litersSinceFull > 0) {
+      const ambiguousBoundary = ambiguouslyOrdered.has(record);
+      if (!ambiguousCarry && !ambiguousBoundary && intervalDistance > 0 && litersSinceFull > 0) {
         intervals.push({
           vehicleId: record.vehicleId,
           startFillUpId: previousFull.id,
@@ -278,6 +300,7 @@ export function completedFuelIntervals(fillUps: FillUp[], vehicleId?: string): F
       previousFull = record;
       litersSinceFull = 0;
       fillUpIds = [record.id];
+      ambiguousCarry = ambiguousBoundary;
     }
   }
   return intervals;

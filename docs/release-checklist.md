@@ -20,7 +20,7 @@
 
 ## Automated verification
 
-- `npm.cmd test`: 5 test files, 84 tests passed.
+- `npm.cmd test`: 5 test files, 87 tests passed.
 - `npm.cmd run build`: TypeScript compilation and Vite production build passed.
 - `npm.cmd vite preview --host 127.0.0.1 --port 4173`: `/` and `/sw.js` both returned HTTP 200.
 

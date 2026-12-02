@@ -131,6 +131,60 @@ describe("vehicle domain", () => {
       },
     ]);
   });
+  it("omits intervals whose fuel total depends on tied partial and full-tank record order", () => {
+    const records = [
+      intervalFillUp("start", "v", "2026-03-01", 1000, 10, true),
+      intervalFillUp("ambiguous-partial", "v", "2026-03-02", 1100, 5, false),
+      intervalFillUp("ambiguous-full", "v", "2026-03-02", 1100, 10, true),
+      intervalFillUp("recovery-full", "v", "2026-03-03", 1200, 10, true),
+      intervalFillUp("later-partial", "v", "2026-03-04", 1300, 5, false),
+      intervalFillUp("later-full", "v", "2026-03-05", 1400, 10, true),
+    ];
+    const expected = [{
+      vehicleId: "v",
+      startFillUpId: "recovery-full",
+      endFillUpId: "later-full",
+      fillUpIds: ["recovery-full", "later-partial", "later-full"],
+      distanceKm: 200,
+      liters: 15,
+      kmPerLiter: 200 / 15,
+    }];
+
+    expect(completedFuelIntervals(records)).toEqual(expected);
+    expect(completedFuelIntervals([
+      records[0],
+      records[2],
+      records[1],
+      ...records.slice(3),
+    ])).toEqual(expected);
+  });
+  it("omits intervals whose fuel total depends on tied full-tank record order", () => {
+    const records = [
+      intervalFillUp("start", "v", "2026-04-01", 1000, 10, true),
+      intervalFillUp("ambiguous-full-a", "v", "2026-04-02", 1100, 8, true),
+      intervalFillUp("ambiguous-full-b", "v", "2026-04-02", 1100, 12, true),
+      intervalFillUp("recovery-full", "v", "2026-04-03", 1200, 10, true),
+      intervalFillUp("later-partial", "v", "2026-04-04", 1300, 5, false),
+      intervalFillUp("later-full", "v", "2026-04-05", 1400, 10, true),
+    ];
+    const expected = [{
+      vehicleId: "v",
+      startFillUpId: "recovery-full",
+      endFillUpId: "later-full",
+      fillUpIds: ["recovery-full", "later-partial", "later-full"],
+      distanceKm: 200,
+      liters: 15,
+      kmPerLiter: 200 / 15,
+    }];
+
+    expect(completedFuelIntervals(records)).toEqual(expected);
+    expect(completedFuelIntervals([
+      records[0],
+      records[2],
+      records[1],
+      ...records.slice(3),
+    ])).toEqual(expected);
+  });
   it("omits a baseline and an unfinished interval", () => {
     const baseline = intervalFillUp("baseline", "v", "2026-03-01", 1000, 10, true);
     const partial = intervalFillUp("partial", "v", "2026-03-05", 1100, 8, false);

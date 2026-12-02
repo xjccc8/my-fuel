@@ -334,7 +334,7 @@ function renderFuelTab(): string {
     if (item.fullTank) {
       return baselineFillUpIds.has(item.id)
         ? "Baseline full-tank reading; no economy yet."
-        : "No valid interval: the odometer must increase between full-tank readings.";
+        : "No valid interval: check that fill-ups are ordered and the odometer increases between full-tank readings.";
     }
     const baseline = fullTanksByVehicle.get(item.vehicleId)?.[0];
     if (!baseline) return "Not included: log a full-tank reading to establish a baseline.";
