@@ -158,6 +158,14 @@ function render(): void {
     render();
     app.querySelector<HTMLButtonElement>(`[data-fuel-view="${target}"]`)?.focus();
   }));
+  app.querySelectorAll<HTMLButtonElement>('[data-action="view-vehicle-overview"]').forEach((button) => button.addEventListener("click", () => {
+    const vehicle = vehicles.find((item) => item.id === button.dataset.vehicleId);
+    if (!vehicle) return;
+    selectedVehicleId = vehicle.id;
+    activeTab = "overview";
+    render();
+    app.querySelector<HTMLHeadingElement>("h1")?.focus();
+  }));
   const vehicleSwitcher = app.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]');
   vehicleSwitcher?.addEventListener("change", () => {
     selectedVehicleId = vehicleSwitcher.value || null;
@@ -210,8 +218,8 @@ function render(): void {
 function renderTab(): string {
   if (activeTab === "overview") return renderOverview();
   if (activeTab === "fuel") return renderFuelTab();
-  if (activeTab === "insights") return insightsView === "costs" ? renderExpenses() : renderStats();
-  if (activeTab === "garage") return renderCars();
+  if (activeTab === "insights") return insightsView === "costs" ? renderExpenses() : renderInsights();
+  if (activeTab === "garage") return renderGarage();
   if (activeTab === "settings") return renderSettings();
   return "";
 }
@@ -273,7 +281,7 @@ async function clearLocalData(): Promise<void> {
   }
 }
 
-function renderCars(): string {
+function renderGarage(): string {
   const vehiclesMarkup = vehicles.length ? `<div class="cards">${vehicles.map((v) => {
     const maintenance = vehicleMaintenanceStatus(v);
     const metrics = lifetimeMetrics(fillUps, v.id);
@@ -281,7 +289,7 @@ function renderCars(): string {
     const carExpenses = expenses.filter((item) => item.vehicleId === v.id).length;
     const dueLabel = maintenance.remainingKm !== null && maintenance.remainingKm <= 0 ? "Due" : maintenance.nextDueKm ? formatDistance(maintenance.nextDueKm) : "—";
     const serviceLabel = maintenance.remainingKm === null ? maintenance.label : maintenance.remainingKm <= 0 ? maintenance.label : `${formatDistance(maintenance.remainingKm)} remaining`;
-    return `<article class="card vehicle-card"><div class="vehicle-main"><div class="vehicle-title"><span class="vehicle-mark">🚙</span><div><h2>${escapeHtml(v.name)}</h2><p>${escapeHtml(v.type)} · ${v.year}</p></div></div><div class="vehicle-metrics"><span><strong>${formatDistance(currentOdometerKm(v, fillUps, chargingSessions))}</strong> odometer</span><span><strong>${metrics.kmPerLiter ? formatFuelEfficiency(100 / metrics.kmPerLiter) : "—"}</strong> economy</span><span><strong>${dueLabel}</strong> service due</span></div><p class="maintenance">${v.oilType ? `${oilTypeLabels[v.oilType] ?? escapeHtml(v.oilType)} oil · ${serviceLabel}` : serviceLabel}</p></div><div class="vehicle-footer"><span class="badge">${powertrainLabels[v.powertrain]}</span><span class="record-count">${carFillUps} fill-ups · ${carExpenses} expenses</span><div class="card-actions"><button class="edit" data-action="add-fill-up" data-vehicle-id="${escapeHtml(v.id)}">＋ Fuel</button><button class="edit" data-action="add-expense" data-vehicle-id="${escapeHtml(v.id)}">＋ Cost</button><button class="edit" data-action="add-maintenance" data-vehicle-id="${escapeHtml(v.id)}">＋ Service</button><button class="edit" data-edit-vehicle="${escapeHtml(v.id)}" aria-label="Edit ${escapeHtml(v.name)}">Edit</button><button class="delete" data-delete-id="${escapeHtml(v.id)}" aria-label="Delete ${escapeHtml(v.name)}">×</button></div></div></article>`;
+    return `<article class="card vehicle-card"><div class="vehicle-main"><div class="vehicle-title"><span class="vehicle-mark">🚙</span><div><h2>${escapeHtml(v.name)}</h2><p>${escapeHtml(v.type)} · ${v.year}</p></div></div><div class="vehicle-metrics"><span><strong>${formatDistance(currentOdometerKm(v, fillUps, chargingSessions))}</strong> odometer</span><span><strong>${metrics.kmPerLiter ? formatFuelEfficiency(100 / metrics.kmPerLiter) : "—"}</strong> economy</span><span><strong>${dueLabel}</strong> service due</span></div><p class="maintenance">${v.oilType ? `${oilTypeLabels[v.oilType] ?? escapeHtml(v.oilType)} oil · ${serviceLabel}` : serviceLabel}</p></div><div class="vehicle-footer"><span class="badge">${powertrainLabels[v.powertrain]}</span><span class="record-count">${carFillUps} fill-ups · ${carExpenses} expenses</span><div class="card-actions"><button class="edit" data-action="view-vehicle-overview" data-vehicle-id="${escapeHtml(v.id)}" aria-label="Open ${escapeHtml(v.name)} overview">Overview</button><button class="edit" data-action="add-fill-up" data-vehicle-id="${escapeHtml(v.id)}">＋ Fuel</button><button class="edit" data-action="add-expense" data-vehicle-id="${escapeHtml(v.id)}">＋ Cost</button><button class="edit" data-action="add-maintenance" data-vehicle-id="${escapeHtml(v.id)}">＋ Service</button><button class="edit" data-edit-vehicle="${escapeHtml(v.id)}" aria-label="Edit ${escapeHtml(v.name)}">Edit</button><button class="delete" data-delete-id="${escapeHtml(v.id)}" aria-label="Delete ${escapeHtml(v.name)}">×</button></div></div></article>`;
   }).join("")}</div>` : `<div class="empty"><div class="empty-icon">🚙</div><h2>Start with your first car</h2><p>Add a car to connect fuel records, expenses, maintenance reminders, and lifetime statistics.</p><button class="primary" data-action="add-car">Add car</button></div>`;
   if (!vehicles.length) return vehiclesMarkup;
   const records = maintenanceRecords
@@ -494,7 +502,7 @@ function overviewIntervalComparisonText(previous: FuelEconomyInterval, latest: F
     : `${change > 0 ? "up" : "down"} ${Math.abs(change).toFixed(1)}% from previous`;
 }
 
-function renderStats(): string {
+function renderInsights(): string {
   const summary = deriveAnalytics(currentLocalData(), preferences);
   const dueMaintenance = vehicles.filter((vehicle) => {
     const status = vehicleMaintenanceStatus(vehicle);
@@ -509,7 +517,7 @@ function renderStats(): string {
     ? `<div class="category-grid">${summary.categorySpend.map((item) => `<article class="stat-card"><strong>${formatNullableMoney(item.total)}</strong><span>${escapeHtml(item.category)}</span></article>`).join("")}</div>`
     : `<p class="muted">Not enough data yet. Category spend appears as you add records.</p>`;
   const comparisons = summary.vehicleComparison.length
-    ? `<div class="cards">${summary.vehicleComparison.map((item) => `<article class="card"><div><h3>${escapeHtml(item.vehicleName)}</h3><p>${item.distanceKm === null ? "—" : formatDistance(item.distanceKm)} driven · ${formatNullableMoney(item.totalCost)} total</p><p>${item.fuelEfficiencyL100Km === null ? "Fuel —" : `Fuel ${formatFuelEfficiency(item.fuelEfficiencyL100Km)}`} · ${item.energyEfficiencyKwhPer100Km === null ? "Energy —" : `Energy ${formatEnergyEfficiency(item.energyEfficiencyKwhPer100Km)}`}</p></div><span class="badge">${item.costPerKm === null ? "Not enough data" : `${formatMoney(item.costPerKm)}/${preferences.distanceUnit}`}</span></article>`).join("")}</div>`
+    ? `<div class="cards">${summary.vehicleComparison.map((item) => `<article class="card"><div><h3>${escapeHtml(item.vehicleName)}</h3><p>${item.distanceKm === null ? "—" : formatDistance(item.distanceKm)} driven · ${formatNullableMoney(item.totalCost)} total</p><p>${item.fuelEfficiencyL100Km === null ? "Fuel —" : `Fuel ${formatFuelEfficiency(item.fuelEfficiencyL100Km)}`} · ${item.energyEfficiencyKwhPer100Km === null ? "Energy —" : `Energy ${formatEnergyEfficiency(item.energyEfficiencyKwhPer100Km)}`}</p></div><span class="badge">${item.costPerKm === null ? "Not enough data" : `${formatMoney(item.costPerKm)}/${preferences.distanceUnit}`}</span><button class="edit compact-button" data-action="view-vehicle-overview" data-vehicle-id="${escapeHtml(item.vehicleId)}" aria-label="Open ${escapeHtml(item.vehicleName)} overview">Open overview</button></article>`).join("")}</div>`
     : `<p class="muted">Add a car to compare vehicles.</p>`;
   const notices = [
     summary.currencyNotice,

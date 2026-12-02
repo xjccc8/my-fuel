@@ -492,6 +492,110 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.body.textContent).toContain("Not enough data");
   });
 
+  it("keeps monthly costs, categories, distance, comparisons, and TCO visible in Insights", async () => {
+    const tcoCar = createVehicle({
+      name: "TCO Daily",
+      type: "Sedan",
+      year: 2024,
+      notes: "",
+      powertrain: "combustion",
+      tcoEnabled: true,
+      currentOdometerKm: 11000,
+    }, "tco-daily");
+    const fillUps = [
+      fillUpRecord(tcoCar.id, "insight-baseline", "2026-10-01", 10000, 30, true),
+      fillUpRecord(tcoCar.id, "insight-close", "2026-11-10", 11000, 20, true),
+    ];
+    const expense = createExpense({ vehicleId: tcoCar.id, date: "2026-11-11", category: "Parking", amount: 20, notes: "" }, "insight-parking");
+    await startApp(data({ vehicles: [tcoCar], fillUps, expenses: [expense] }));
+    click('[data-tab="insights"]');
+
+    const statCards = [...document.querySelectorAll<HTMLElement>(".stats-grid .stat-card")];
+    expect(statCards.find((card) => card.textContent?.includes("Total costs"))?.textContent).toContain("₱70.00");
+    expect(statCards.find((card) => card.textContent?.includes("Cost per distance"))?.textContent).toContain("₱0.07");
+    expect(document.querySelector(".analytics-section")?.textContent).toContain("2026-11");
+    expect(document.querySelector(".category-grid")?.textContent).toContain("Fuel");
+    expect(document.querySelector(".category-grid")?.textContent).toContain("Parking");
+    expect([...document.querySelectorAll<HTMLElement>(".analytics-section")][2]?.textContent).toContain("TCO Daily");
+    expect(document.body.textContent).toContain("₱0.07 per km across vehicles included in TCO");
+  });
+
+  it("shows a currency warning instead of successful zero totals when currency data is invalid", async () => {
+    const expense = createExpense({ vehicleId: car.id, date: "2026-11-20", category: "Parking", amount: 125.5, notes: "" }, "mixed-currency-expense");
+    await startApp(data({ vehicles: [car], expenses: [expense], currency: "ZZZ" }));
+    click('[data-tab="insights"]');
+
+    const totalCosts = [...document.querySelectorAll<HTMLElement>(".stats-grid .stat-card")]
+      .find((card) => card.textContent?.includes("Total costs"));
+    expect(document.querySelector('[aria-label="Data sufficiency"]')?.textContent).toMatch(/database currency.*unavailable or invalid/i);
+    expect(totalCosts?.textContent).toContain("—");
+    expect(totalCosts?.textContent).not.toMatch(/0\.00/);
+  });
+
+  it("creates, edits, filters, and deletes expenses from the Insights Costs section", async () => {
+    const saved = vi.mocked(saveDatabase);
+    await startApp(data({ vehicles: [car] }));
+    click('[data-tab="insights"]');
+    click('[data-tab="costs"]');
+    click('[data-action="add-expense"]');
+
+    let form = document.querySelector<HTMLFormElement>(".modal form")!;
+    setValue(form, "vehicleId", car.id);
+    setValue(form, "date", "2026-11-20");
+    setValue(form, "category", "Parking");
+    setValue(form, "amount", "25");
+    await submit(form);
+
+    expect(saved.mock.calls[0][0].expenses).toHaveLength(1);
+    expect(document.querySelector(".record h3")?.textContent).toContain("Parking");
+    const record = document.querySelector<HTMLElement>(".record")!;
+    click("[data-edit-expense]", record);
+    form = document.querySelector<HTMLFormElement>(".modal form")!;
+    setValue(form, "amount", "30");
+    await submit(form);
+    expect(saved.mock.calls[1][0].expenses[0].amount).toBe(30);
+
+    click("[data-delete-expense]", document.querySelector(".record")!);
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(3));
+    expect(saved.mock.calls[2][0].expenses).toEqual([]);
+  });
+
+  it("opens the selected vehicle Overview from Garage and Insights comparisons", async () => {
+    await startApp(data({ vehicles: [car, plugInCar] }));
+    click('[data-tab="garage"]');
+
+    const garageOverview = document.querySelector<HTMLButtonElement>(
+      `[data-action="view-vehicle-overview"][data-vehicle-id="${plugInCar.id}"]`,
+    );
+    expect(garageOverview).not.toBeNull();
+    garageOverview?.click();
+    expect(document.querySelector(".overview-content h2")?.textContent).toBe(plugInCar.name);
+    expect(document.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]')?.value).toBe(plugInCar.id);
+
+    click('[data-tab="insights"]');
+    const comparisonOverview = document.querySelector<HTMLButtonElement>(
+      `[data-action="view-vehicle-overview"][data-vehicle-id="${car.id}"]`,
+    );
+    expect(comparisonOverview).not.toBeNull();
+    comparisonOverview?.click();
+    expect(document.querySelector(".overview-content h2")?.textContent).toBe(car.name);
+    expect(document.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]')?.value).toBe(car.id);
+  });
+
+  it("keeps backup, restore, CSV, reset, and confirmed deletion actions in Settings", async () => {
+    await startApp(data({ vehicles: [car] }));
+    click('[data-action="open-settings"]');
+
+    expect(document.querySelector('[data-action="backup"]')).not.toBeNull();
+    expect(document.querySelector('[data-action="import"][data-format="json"]')).not.toBeNull();
+    expect(document.querySelector('[data-action="export"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-action="import-records"]').length).toBeGreaterThan(0);
+    expect(document.querySelector('[data-action="reset-preferences"]')).not.toBeNull();
+    expect(document.querySelector('[data-action="clear-data"]')?.textContent).toContain("Delete all local data");
+    click('[data-action="clear-data"]');
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("Delete every vehicle and record"));
+  });
+
   it("persists unit and appearance settings and resets them without relabeling amounts", async () => {
     const stored = new Map<string, string>();
     vi.stubGlobal("localStorage", {
