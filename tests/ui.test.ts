@@ -4,12 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalData } from "../src/backup";
 import { createChargingSession, createExpense, createFillUp, createMaintenanceRecord, createVehicle } from "../src/core";
 import { loadDatabaseSnapshot, saveDatabase } from "../src/storage";
+import { registerPwa } from "../src/registerPwa";
 // @ts-expect-error Node's runtime includes this builtin; the project does not install Node typings.
 import { readFileSync } from "node:fs";
 
 vi.mock("../src/storage", () => ({
   loadDatabaseSnapshot: vi.fn(),
   saveDatabase: vi.fn(),
+}));
+
+vi.mock("../src/registerPwa", () => ({
+  registerPwa: vi.fn((onStatus: (status: { online: boolean; update: string }) => void) => {
+    const controller = { activateUpdate: vi.fn() };
+    onStatus({ online: true, update: "available" });
+    return controller;
+  }),
 }));
 
 const car = createVehicle({
@@ -60,7 +69,7 @@ async function startApp(initial = data()): Promise<void> {
   vi.mocked(saveDatabase).mockImplementation(async () => ++nextRevision);
   document.body.innerHTML = '<div id="app"></div>';
   await import("../src/main");
-  await vi.waitFor(() => expect(document.querySelector("#app")?.textContent).toContain("Your cars"));
+  await vi.waitFor(() => expect(document.querySelector("#app .topbar")).not.toBeNull());
 }
 
 function click(selector: string, context: ParentNode = document): void {
@@ -91,11 +100,12 @@ describe("charging, maintenance, and fill-up UI", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("shows fill-ups without charging actions for non-compatible cars and offers charging for plug-ins", async () => {
     await startApp(data({ vehicles: [car, electricCar, plugInCar] }));
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
 
     expect(document.querySelector('[data-action="add-fill-up"]')).not.toBeNull();
     expect(document.querySelector('[data-action="add-charging"]')).not.toBeNull();
@@ -121,7 +131,7 @@ describe("charging, maintenance, and fill-up UI", () => {
       maintenanceIntervalKm: 5000,
     }, "maintained-plug-in");
     await startApp(data({ vehicles: [maintainedPlugIn] }));
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
     click('[data-action="add-charging"]');
 
     let form = document.querySelector<HTMLFormElement>(".modal form")!;
@@ -138,9 +148,9 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(saved.mock.calls[0][1]).toBe(0);
     expect(saved.mock.calls[0][0].chargingSessions).toHaveLength(1);
     expect(saved.mock.calls[0][0].vehicles[0].currentOdometerKm).toBe(9000);
-    click('[data-tab="cars"]');
+    click('[data-tab="garage"]');
     expect(document.body.textContent).toContain("1,000 km remaining");
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
     expect(document.body.textContent).toContain("18.5 kWh");
 
     click("[data-edit-charging]");
@@ -152,10 +162,10 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(saved.mock.calls[1][0].chargingSessions[0].kWh).toBe(20);
     expect(saved.mock.calls[1][0].vehicles[0].currentOdometerKm).toBe(10000);
     expect(saved.mock.calls[1][1]).toBe(1);
-    click('[data-tab="cars"]');
+    click('[data-tab="garage"]');
     expect(document.body.textContent).toContain("Maintenance due");
 
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
     click("[data-delete-charging]");
     await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(3));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("charging session"));
@@ -167,7 +177,7 @@ describe("charging, maintenance, and fill-up UI", () => {
   it("adds, edits, and deletes fill-ups from the fuel tab", async () => {
     const saved = vi.mocked(saveDatabase);
     await startApp(data({ vehicles: [car] }));
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
     click('[data-action="add-fill-up"]');
 
     let form = document.querySelector<HTMLFormElement>(".modal form")!;
@@ -193,7 +203,7 @@ describe("charging, maintenance, and fill-up UI", () => {
 
   it("does not offer charging for a combustion-only garage", async () => {
     await startApp(data({ vehicles: [car] }));
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
 
     expect(document.querySelector('[data-action="add-charging"]')).toBeNull();
     expect(document.body.textContent).toContain("Charging is available for plug-in hybrid and electric vehicles");
@@ -202,7 +212,7 @@ describe("charging, maintenance, and fill-up UI", () => {
   it("adds and edits maintenance and updates the vehicle's due-service summary", async () => {
     const saved = vi.mocked(saveDatabase);
     await startApp(data({ vehicles: [car] }));
-    click('[data-tab="cars"]');
+    click('[data-tab="garage"]');
     expect(document.body.textContent).toContain("Maintenance due");
     click('[data-action="add-maintenance"]');
 
@@ -218,11 +228,11 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(saved.mock.calls[0][0].maintenanceRecords).toHaveLength(1);
     expect(saved.mock.calls[0][0].vehicles[0].latestMaintenanceOdometerKm).toBe(10000);
     expect(document.body.textContent).toContain("5,000 km remaining");
-    click('[data-tab="stats"]');
+    click('[data-tab="insights"]');
     const dueCard = [...document.querySelectorAll(".stat-card")].find((item) => item.textContent?.includes("Services due"));
     expect(dueCard?.querySelector("strong")?.textContent).toBe("0");
 
-    click('[data-tab="cars"]');
+    click('[data-tab="garage"]');
     click("[data-edit-maintenance]");
     form = document.querySelector<HTMLFormElement>(".modal form")!;
     setValue(form, "cost", "80");
@@ -245,7 +255,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     const maintenance = createMaintenanceRecord({ vehicleId: car.id, date: "2026-11-12", odometerKm: 16000, category: "Oil change", cost: 50, provider: "", notes: "" }, "maintenance-a");
     await startApp(data({ fillUps: [fillUpA, fillUpB], expenses: [expenseA, expenseB], chargingSessions: [chargeA, chargeB], maintenanceRecords: [maintenance] }));
 
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
     const fillUpVehicle = document.querySelector<HTMLSelectElement>('[data-filter="fillUpsVehicle"]')!;
     fillUpVehicle.value = car.id;
     fillUpVehicle.dispatchEvent(new Event("change", { bubbles: true }));
@@ -255,7 +265,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.body.textContent).toContain("12.0 L");
     expect(document.body.textContent).not.toContain("15.0 L");
 
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
     const chargingVehicle = document.querySelector<HTMLSelectElement>('[data-filter="chargingVehicle"]')!;
     chargingVehicle.value = plugInCar.id;
     chargingVehicle.dispatchEvent(new Event("change", { bubbles: true }));
@@ -265,7 +275,8 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.body.textContent).toContain("10.0 kWh");
     expect(document.body.textContent).not.toContain("15.0 kWh");
 
-    click('[data-tab="expenses"]');
+    click('[data-tab="insights"]');
+    click('[data-tab="costs"]');
     const category = document.querySelector<HTMLSelectElement>('[data-filter="expensesCategory"]')!;
     category.value = "Repair";
     category.dispatchEvent(new Event("change", { bubbles: true }));
@@ -279,7 +290,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(document.querySelector(".record h3")?.textContent).toContain("Repair");
     expect(document.body.textContent).toContain("maintenance log");
 
-    click('[data-tab="cars"]');
+    click('[data-tab="garage"]');
     const maintenanceVehicle = document.querySelector<HTMLSelectElement>('[data-filter="maintenanceVehicle"]')!;
     maintenanceVehicle.value = car.id;
     maintenanceVehicle.dispatchEvent(new Event("change", { bubbles: true }));
@@ -294,15 +305,16 @@ describe("charging, maintenance, and fill-up UI", () => {
 
   it("offers an add-car state instead of record forms when no vehicles exist", async () => {
     await startApp(data({ vehicles: [] }));
-    click('[data-tab="fill-ups"]');
+    click('[data-tab="fuel"]');
 
     expect(document.body.textContent).toContain("Connect a car first");
     expect(document.querySelector('[data-action="add-charging"]')).toBeNull();
     expect(document.querySelector('[data-action="add-fill-up"]')).toBeNull();
-    click('[data-tab="expenses"]');
+    click('[data-tab="insights"]');
+    click('[data-tab="costs"]');
     expect(document.body.textContent).toContain("Connect a car first");
     expect(document.querySelector('[data-action="add-expense"]')).toBeNull();
-    click('[data-tab="cars"]');
+    click('[data-tab="garage"]');
     expect(document.body.textContent).toContain("Start with your first car");
   });
 
@@ -310,19 +322,19 @@ describe("charging, maintenance, and fill-up UI", () => {
     const maintenance = createMaintenanceRecord({ vehicleId: car.id, date: "2026-11-12", odometerKm: 16000, category: "Oil change", cost: 50, provider: "", notes: "" }, "maintenance-cost");
     const expense = createExpense({ vehicleId: car.id, date: "2026-11-12", category: "Maintenance", amount: 50, notes: "" }, "expense-cost");
     await startApp(data({ vehicles: [car], maintenanceRecords: [maintenance], expenses: [expense] }));
-    click('[data-tab="expenses"]');
+    click('[data-tab="costs"]');
 
     expect(document.body.textContent).toContain("Expense categories");
     expect(document.body.textContent).toContain("Maintenance is tracked separately");
-    expect(document.querySelector('[data-tab="cars"]')).not.toBeNull();
-    click('[data-tab="stats"]');
+    expect(document.querySelector('[data-tab="garage"]')).not.toBeNull();
+    click('[data-tab="insights"]');
     expect(document.body.textContent).toContain("₱50.00");
     expect(document.body.textContent).not.toContain("₱100.00");
   });
 
   it("renders analytics sections and data-sufficiency guidance", async () => {
     await startApp(data({ vehicles: [car] }));
-    click('[data-tab="stats"]');
+    click('[data-tab="insights"]');
     expect(document.body.textContent).toContain("Monthly cost trend");
     expect(document.body.textContent).toContain("Spend by category");
     expect(document.body.textContent).toContain("Vehicle comparison");
@@ -339,7 +351,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     });
     await startApp(data({ vehicles: [car], currency: "CAD" }));
     const saved = vi.mocked(saveDatabase);
-    click('[data-tab="settings"]');
+    click('[data-action="open-settings"]');
     const distance = document.querySelector<HTMLSelectElement>('[data-preference="distanceUnit"]')!;
     distance.value = "mi";
     distance.dispatchEvent(new Event("change", { bubbles: true }));
@@ -360,7 +372,7 @@ describe("charging, maintenance, and fill-up UI", () => {
     const saved = vi.mocked(saveDatabase);
     const expense = createExpense({ vehicleId: car.id, date: "2026-11-20", category: "Parking", amount: 125.5, notes: "" }, "currency-expense");
     await startApp(data({ vehicles: [car], expenses: [expense], currency: "PHP" }));
-    click('[data-tab="settings"]');
+    click('[data-action="open-settings"]');
     const currency = document.querySelector<HTMLInputElement>('[data-preference="currency"]')!;
     const confirm = vi.mocked(window.confirm);
     confirm.mockReturnValueOnce(false);
@@ -384,11 +396,22 @@ describe("charging, maintenance, and fill-up UI", () => {
   it("keeps every navigation tab and action control accessibly named", async () => {
     await startApp(data({ vehicles: [car] }));
 
-    const navigation = document.querySelector<HTMLElement>(".tabs");
+    const navigation = document.querySelector<HTMLElement>(".primary-nav");
     expect(navigation?.getAttribute("aria-label")).toBe("Primary navigation");
-    expect([...navigation!.querySelectorAll("button")].map((button) => button.textContent?.replace(/[⛽▣◒🚙⚙]/g, "").trim())).toEqual([
-      "Fill ups", "Expenses", "Stats", "Cars", "Settings",
-    ]);
+    const destinations = [...navigation!.querySelectorAll<HTMLButtonElement>("button")];
+    expect(destinations.map((button) => button.textContent?.trim())).toEqual(["Overview", "Fuel", "Garage", "Insights"]);
+    expect(destinations.filter((button) => button.getAttribute("aria-current") === "page").map((button) => button.textContent?.trim())).toEqual(["Overview"]);
+    expect(document.querySelector('[data-action="open-settings"]')?.getAttribute("aria-label")).toBe("Open profile and settings");
+    expect(document.querySelector('[role="status"][aria-live="polite"]')).not.toBeNull();
+    const fuelButton = document.querySelector<HTMLButtonElement>('[data-tab="fuel"]')!;
+    fuelButton.focus();
+    fuelButton.click();
+    expect([...document.querySelectorAll(".primary-nav [aria-current=page]")].map((button) => button.textContent?.trim())).toEqual(["Fuel"]);
+    const settingsButton = document.querySelector<HTMLButtonElement>('[data-action="open-settings"]')!;
+    settingsButton.focus();
+    settingsButton.click();
+    expect(document.body.textContent).toContain("Appearance & units");
+    expect(document.activeElement).toBe(document.querySelector("#app h1"));
 
     const actions = document.querySelectorAll<HTMLButtonElement>(
       "[data-action], [data-delete-id], [data-edit-vehicle], [data-delete-fill-up], [data-edit-fill-up], " +
@@ -399,6 +422,35 @@ describe("charging, maintenance, and fill-up UI", () => {
     for (const action of actions) {
       expect(action.getAttribute("aria-label")?.trim() || action.textContent?.trim()).toBeTruthy();
     }
+  });
+
+  it("preserves the selected car across routes and falls back after deleting it", async () => {
+    await startApp(data({ vehicles: [car, plugInCar] }));
+
+    const switcher = document.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]')!;
+    expect(switcher.value).toBe(car.id);
+    switcher.value = plugInCar.id;
+    switcher.focus();
+    switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]')?.value).toBe(plugInCar.id);
+    expect(document.activeElement).toBe(document.querySelector('[data-control="vehicle-switcher"]'));
+
+    click('[data-tab="fuel"]');
+    expect(document.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]')?.value).toBe(plugInCar.id);
+    click('[data-tab="garage"]');
+    click(`[data-delete-id="${plugInCar.id}"]`);
+    await vi.waitFor(() => expect(document.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]')?.value).toBe(car.id));
+  });
+
+  it("keeps the available PWA update action reachable from the shared shell", async () => {
+    vi.stubEnv("PROD", true);
+    await startApp(data({ vehicles: [car] }));
+
+    expect(document.querySelector('[role="status"]')?.textContent).toContain("App update ready");
+    expect(document.querySelector('[data-action="apply-update"]')).not.toBeNull();
+    click('[data-action="apply-update"]');
+    expect(vi.mocked(registerPwa)).toHaveBeenCalledOnce();
+    expect(vi.mocked(registerPwa).mock.results[0].value.activateUpdate).toHaveBeenCalledOnce();
   });
 
   it("traps keyboard focus in dialogs and restores it to the opener when closed", async () => {
@@ -468,8 +520,8 @@ describe("charging, maintenance, and fill-up UI", () => {
     expect(styles).toMatch(/\.settings-panel label\s*\{[^}]*height:\s*auto[^}]*overflow-wrap:\s*anywhere/s);
     expect(styles).toMatch(/\.filter-label\s*\{[^}]*height:\s*auto[^}]*overflow-wrap:\s*anywhere/s);
     expect(styles).toMatch(/\.delete\s*\{[^}]*min-width:\s*44px/s);
-    expect(styles).toMatch(/\.tabs button\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
-    expect(styles).toMatch(/\.tabs button\s*\{[^}]*white-space:\s*normal/s);
+    expect(styles).toMatch(/\.primary-nav button\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
+    expect(styles).toMatch(/\.primary-nav button\s*\{[^}]*white-space:\s*normal/s);
     expect(styles).toContain("env(safe-area-inset-bottom");
     expect(styles).toContain("@media (prefers-reduced-motion: reduce)");
     expect(styles).toMatch(/min-width:\s*320px/);

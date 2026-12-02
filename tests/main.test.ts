@@ -86,10 +86,10 @@ describe("application startup and persistence", () => {
 
     expect(loadDatabaseSnapshot).toHaveBeenCalledOnce();
     expect(markup).toContain("Loading your local data");
-    expect(markup).not.toContain("Your cars");
+    expect(markup).not.toContain("Overview");
 
     resolveLoad(emptyData);
-    await vi.waitFor(() => expect(markup).toContain("Your cars"));
+    await vi.waitFor(() => expect(markup).toContain("Overview"));
   });
 
   it("does not render a successful record import when saving fails", async () => {
@@ -97,7 +97,7 @@ describe("application startup and persistence", () => {
     vi.mocked(saveDatabase).mockRejectedValueOnce(new Error("Disk is unavailable."));
 
     await import("../src/main");
-    await vi.waitFor(() => expect(markup).toContain("Your cars"));
+    await vi.waitFor(() => expect(markup).toContain("Overview"));
     const markupBeforeImport = markup;
     const rendersBeforeImport = renderCount;
 
@@ -117,7 +117,7 @@ describe("application startup and persistence", () => {
   it("rejects a backup with a different currency when the database has no amounts", async () => {
     vi.mocked(loadDatabaseSnapshot).mockResolvedValueOnce({ data: emptyData, revision: 0 });
     await import("../src/main");
-    await vi.waitFor(() => expect(markup).toContain("Your cars"));
+    await vi.waitFor(() => expect(markup).toContain("Overview"));
 
     backupImportHandler?.();
     importInput!.files = [{
@@ -137,7 +137,7 @@ describe("application startup and persistence", () => {
   it("keeps the configured database currency when importing vehicles from CSV", async () => {
     vi.mocked(loadDatabaseSnapshot).mockResolvedValueOnce({ data: emptyData, revision: 0 });
     await import("../src/main");
-    await vi.waitFor(() => expect(markup).toContain("Your cars"));
+    await vi.waitFor(() => expect(markup).toContain("Overview"));
 
     vehicleCsvImportHandler?.();
     const vehicle = createVehicle({ name: "Imported car", type: "EV", year: 2025, notes: "", powertrain: "electric", tcoEnabled: false }, "csv-car");

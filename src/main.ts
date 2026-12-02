@@ -9,8 +9,13 @@ import { loadPreferences, resetPreferences, savePreferences, validatePreferences
 import { loadDatabaseSnapshot, saveDatabase } from "./storage";
 import { registerPwa, type PwaController, type PwaStatus } from "./registerPwa";
 
-type Tab = "fill-ups" | "expenses" | "stats" | "cars" | "settings";
-let activeTab: Tab = "cars";
+type Tab = "overview" | "fuel" | "garage" | "insights" | "settings";
+type PrimaryTab = Exclude<Tab, "settings">;
+type RouteTarget = Tab | "costs";
+const primaryTabs: PrimaryTab[] = ["overview", "fuel", "garage", "insights"];
+let activeTab: Tab = "overview";
+let insightsView: "summary" | "costs" = "summary";
+let selectedVehicleId: string | null = null;
 let fillUps: FillUp[] = [];
 let expenses: Expense[] = [];
 let chargingSessions: ChargingSession[] = [];
@@ -40,6 +45,9 @@ async function commitData(data: Omit<LocalData, "currency"> & { currency?: strin
   databaseRevision = await saveDatabase(canonicalData, databaseRevision);
   databaseCurrency = canonicalData.currency;
   vehicles = data.vehicles;
+  if (!vehicles.some((vehicle) => vehicle.id === selectedVehicleId)) {
+    selectedVehicleId = vehicles[0]?.id ?? null;
+  }
   fillUps = data.fillUps;
   expenses = data.expenses;
   chargingSessions = data.chargingSessions;
@@ -80,6 +88,7 @@ async function initialize(): Promise<void> {
       databaseRevision = await saveDatabase({ ...storedData, vehicles: nextVehicles }, databaseRevision);
     }
     vehicles = nextVehicles;
+    selectedVehicleId = vehicles[0]?.id ?? null;
     fillUps = nextFillUps;
     expenses = nextExpenses;
     chargingSessions = nextChargingSessions;
@@ -109,14 +118,50 @@ function download(filename: string, content: string, type: string): void {
 
 function render(): void {
   applyTheme();
+  const activeDestination = activeTab === "settings" ? "" : activeTab;
   app.innerHTML = `
-    <main class="shell">
-      <header class="topbar"><div><p class="eyebrow">MY FUEL</p><h1 tabindex="-1">${activeTab === "cars" ? "Your cars" : tabLabel(activeTab)}</h1></div><button class="icon-button" aria-label="Export vehicles" data-action="export">⇩</button></header>
-      <p class="pwa-status" role="status" aria-live="polite"><span>${pwaStatus.online ? "Online" : "Offline"}</span><span class="pwa-update"> · ${pwaStatus.update === "available" ? "App update ready" : pwaStatus.update === "ready" ? "App shell ready" : pwaStatus.update === "checking" ? "Checking for updates" : "Updates unavailable"}</span>${pwaStatus.update === "available" ? '<button class="pwa-update-button" data-action="apply-update">Reload to update</button>' : ""}</p>
-      <section class="content">${renderTab()}</section>
-      <nav class="tabs" aria-label="Primary navigation">${(["fill-ups", "expenses", "stats", "cars", "settings"] as Tab[]).map((tab) => `<button class="${tab === activeTab ? "active" : ""}" data-tab="${tab}"><span>${tabIcon(tab)}</span>${tabLabel(tab)}</button>`).join("")}</nav>
+    <main class="app-shell">
+      <nav class="primary-nav" aria-label="Primary navigation">
+        <div class="nav-wordmark">MY FUEL</div>
+        ${primaryTabs.map((tab) => `<button class="nav-destination ${tab === activeDestination ? "active" : ""}" data-tab="${tab}" ${tab === activeDestination ? 'aria-current="page"' : ""}><span class="nav-icon">${tabIcon(tab)}</span><span>${tabLabel(tab)}</span></button>`).join("")}
+      </nav>
+      <div class="app-frame">
+        <header class="topbar">
+          <div class="topbar-heading"><p class="eyebrow">DRIVING COMPANION</p><h1 tabindex="-1">${tabLabel(activeTab)}</h1></div>
+          <div class="topbar-controls">
+            ${renderVehicleSwitcher()}
+            ${vehicles.length ? "" : '<button class="secondary compact-button" data-action="add-car">＋ Add car</button>'}
+            <button class="profile-button" aria-label="Open profile and settings" data-action="open-settings"><span class="profile-icon">${profileIcon()}</span><span>Settings</span></button>
+          </div>
+          <p class="pwa-status" role="status" aria-live="polite"><span>${pwaStatus.online ? "Online" : "Offline"}</span><span class="pwa-update"> · ${pwaStatus.update === "available" ? "App update ready" : pwaStatus.update === "ready" ? "App shell ready" : pwaStatus.update === "checking" ? "Checking for updates" : "Updates unavailable"}</span>${pwaStatus.update === "available" ? '<button class="pwa-update-button" data-action="apply-update">Reload to update</button>' : ""}</p>
+        </header>
+        <section class="content">${renderTab()}</section>
+      </div>
     </main>`;
-  app.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((button) => button.addEventListener("click", () => { activeTab = button.dataset.tab as Tab; render(); }));
+  app.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((button) => button.addEventListener("click", () => {
+    const target = button.dataset.tab as RouteTarget;
+    if (target === "costs") {
+      activeTab = "insights";
+      insightsView = "costs";
+    } else {
+      activeTab = target;
+      if (target === "insights") insightsView = "summary";
+    }
+    render();
+    if (target === "costs") app.querySelector<HTMLHeadingElement>("h1")?.focus();
+    else app.querySelector<HTMLButtonElement>(`[data-tab="${target}"]`)?.focus();
+  }));
+  const vehicleSwitcher = app.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]');
+  vehicleSwitcher?.addEventListener("change", () => {
+    selectedVehicleId = vehicleSwitcher.value || null;
+    render();
+    app.querySelector<HTMLSelectElement>('[data-control="vehicle-switcher"]')?.focus();
+  });
+  app.querySelector<HTMLButtonElement>("[data-action=open-settings]")?.addEventListener("click", () => {
+    activeTab = "settings";
+    render();
+    app.querySelector<HTMLHeadingElement>("h1")?.focus();
+  });
   app.querySelector<HTMLButtonElement>("[data-action=apply-update]")?.addEventListener("click", () => pwaController?.activateUpdate());
   app.querySelectorAll<HTMLButtonElement>("[data-action=add-car]").forEach((button) => button.addEventListener("click", () => showVehicleForm()));
   app.querySelectorAll<HTMLButtonElement>("[data-action=add-fill-up]").forEach((button) => button.addEventListener("click", () => showFillUpForm(undefined, button.dataset.vehicleId)));
@@ -156,12 +201,19 @@ function render(): void {
 }
 
 function renderTab(): string {
-  if (activeTab === "fill-ups") return renderFuelTab();
-  if (activeTab === "expenses") return renderExpenses();
-  if (activeTab === "stats") return renderStats();
-  if (activeTab === "cars") return renderCars();
+  if (activeTab === "overview") return renderStats();
+  if (activeTab === "fuel") return renderFuelTab();
+  if (activeTab === "insights") return insightsView === "costs" ? renderExpenses() : renderStats();
+  if (activeTab === "garage") return renderCars();
   if (activeTab === "settings") return renderSettings();
-  return `<div class="empty"><div class="empty-icon">${tabIcon(activeTab)}</div><h2>${tabLabel(activeTab)} is ready</h2><p>Add a car first, then this area will show your local records and insights.</p><button class="primary" data-tab="cars">Go to Cars</button></div>`;
+  return "";
+}
+
+function renderVehicleSwitcher(): string {
+  const options = vehicles.map((vehicle) =>
+    `<option value="${escapeHtml(vehicle.id)}" ${selectedVehicleId === vehicle.id ? "selected" : ""}>${escapeHtml(vehicle.name)}</option>`,
+  ).join("");
+  return `<label class="vehicle-switcher"><span class="sr-only">Active car</span><select data-control="vehicle-switcher" aria-label="Active car" ${vehicles.length ? "" : "disabled"}>${vehicles.length ? options : '<option value="">No cars added</option>'}</select></label>`;
 }
 
 function renderSettings(): string {
@@ -207,7 +259,7 @@ async function clearLocalData(): Promise<void> {
   try {
     await commitData({ vehicles: [], fillUps: [], expenses: [], chargingSessions: [], maintenanceRecords: [] });
     Object.keys(filters).forEach((key) => { filters[key as keyof typeof filters] = ""; });
-    activeTab = "cars";
+    activeTab = "garage";
     render();
   } catch (error) {
     window.alert(error instanceof Error ? error.message : "Local data could not be deleted.");
@@ -234,7 +286,7 @@ function renderCars(): string {
 }
 
 function renderFuelTab(): string {
-  if (!vehicles.length) return `<div class="empty"><div class="empty-icon">⛽</div><h2>Connect a car first</h2><p>Add your vehicle once, then every fuel entry and charging session stays linked to it.</p><button class="primary" data-action="add-car">Add car</button><button class="secondary" data-tab="cars">View cars</button></div>`;
+  if (!vehicles.length) return `<div class="empty"><div class="empty-icon">⛽</div><h2>Connect a car first</h2><p>Add your vehicle once, then every fuel entry and charging session stays linked to it.</p><button class="primary" data-action="add-car">Add car</button><button class="secondary" data-tab="garage">View cars</button></div>`;
   const records = fillUps
     .filter((item) => !filters.fillUpsVehicle || item.vehicleId === filters.fillUpsVehicle)
     .filter((item) => !filters.fillUpsMonth || item.date.slice(0, 7) === filters.fillUpsMonth)
@@ -248,7 +300,7 @@ function renderFuelTab(): string {
 }
 
 function renderExpenses(): string {
-  if (!vehicles.length) return `<div class="empty"><div class="empty-icon">⚠</div><h2>Connect a car first</h2><p>Add your vehicle once, then every cost stays linked to it.</p><button class="primary" data-action="add-car">Add car</button><button class="secondary" data-tab="cars">View cars</button></div>`;
+  if (!vehicles.length) return `<div class="empty"><div class="empty-icon">⚠</div><h2>Connect a car first</h2><p>Add your vehicle once, then every cost stays linked to it.</p><button class="primary" data-action="add-car">Add car</button><button class="secondary" data-tab="garage">View cars</button></div>`;
   const records = expenses
     .filter((item) => !filters.expensesVehicle || item.vehicleId === filters.expensesVehicle)
     .filter((item) => !filters.expensesMonth || item.date.slice(0, 7) === filters.expensesMonth)
@@ -257,7 +309,7 @@ function renderExpenses(): string {
   const categoryTotals = new Map<string, number>();
   for (const expense of records) categoryTotals.set(expense.category, (categoryTotals.get(expense.category) ?? 0) + expense.amount);
   const categorySummary = categoryTotals.size ? `<div class="category-grid">${[...categoryTotals].sort(([a], [b]) => a.localeCompare(b)).map(([category, amount]) => `<article class="stat-card"><strong>${formatMoney(amount)}</strong><span>${escapeHtml(category)}</span></article>`).join("")}</div>` : `<p class="muted">Categories appear here when you add expenses.</p>`;
-  return `<section aria-labelledby="expenses-heading"><div class="section-heading"><div><p class="eyebrow">COST LOG</p><h2 id="expenses-heading">Expenses</h2><p class="muted">${records.length} expenses saved locally.</p></div><button class="primary" data-action="add-expense">＋ Add expense</button></div><section class="panel category-summary"><h2>Expense categories</h2>${categorySummary}</section><p class="muted maintenance-link">Maintenance is tracked separately in the service log; those records are not included in expense totals. <button class="edit" data-tab="cars">View maintenance log</button></p><div class="filters">${filterSelect("expensesVehicle", "Filter by car", `<option value="">All cars</option>${vehicleOptions(filters.expensesVehicle)}`, filters.expensesVehicle)}${filterSelect("expensesMonth", "Filter by period", monthOptions(expenses, filters.expensesMonth), filters.expensesMonth)}${filterSelect("expensesCategory", "Filter by category", categoryOptions(expenses, filters.expensesCategory), filters.expensesCategory)}</div>${records.length ? `<div class="cards">${records.map((record) => renderExpenseRecord(record)).join("")}</div>` : `<div class="empty compact"><h2>No expenses match these filters</h2><p>Add an expense or adjust the selected filters.</p></div>`}</section>`;
+  return `<section aria-labelledby="expenses-heading"><div class="section-heading"><div><p class="eyebrow">COST LOG</p><h2 id="expenses-heading">Expenses</h2><p class="muted">${records.length} expenses saved locally.</p></div><button class="primary" data-action="add-expense">＋ Add expense</button></div><section class="panel category-summary"><h2>Expense categories</h2>${categorySummary}</section><p class="muted maintenance-link">Maintenance is tracked separately in the service log; those records are not included in expense totals. <button class="edit" data-tab="garage">View maintenance log</button></p><div class="filters">${filterSelect("expensesVehicle", "Filter by car", `<option value="">All cars</option>${vehicleOptions(filters.expensesVehicle)}`, filters.expensesVehicle)}${filterSelect("expensesMonth", "Filter by period", monthOptions(expenses, filters.expensesMonth), filters.expensesMonth)}${filterSelect("expensesCategory", "Filter by category", categoryOptions(expenses, filters.expensesCategory), filters.expensesCategory)}</div>${records.length ? `<div class="cards">${records.map((record) => renderExpenseRecord(record)).join("")}</div>` : `<div class="empty compact"><h2>No expenses match these filters</h2><p>Add an expense or adjust the selected filters.</p></div>`}</section>`;
 }
 
 function renderFillUpRecord(item: FillUp): string {
@@ -325,7 +377,7 @@ function renderStats(): string {
   const totalDistance = summary.distanceKm === null || !summary.distanceKm ? "—" : formatDistance(summary.distanceKm);
   const fuelCard = summary.fuelEfficiencyL100Km === null ? "—" : formatFuelEfficiency(summary.fuelEfficiencyL100Km);
   const energyCard = summary.energyEfficiencyKwhPer100Km === null ? "—" : formatEnergyEfficiency(summary.energyEfficiencyKwhPer100Km);
-  return `<div class="hero stats-hero"><div><p class="eyebrow">LOCAL INSIGHTS</p><h2>Know what your records are saying</h2><p class="muted">Calculated on this device from complete intervals only. Maintenance remains separate from expense totals and is included in TCO.</p></div><div class="card-actions"><button class="secondary compact-button" data-tab="fill-ups">View fuel</button><button class="secondary compact-button" data-tab="expenses">View costs</button></div></div>${notices ? `<aside class="panel data-notices" aria-label="Data sufficiency">${notices}</aside>` : ""}<div class="stats-grid">${statCard("⛽", String(fillUps.length), "Fill-ups logged")}${statCard("▣", String(expenses.length), "Expenses logged")}${statCard("Σ", formatNullableMoney(summary.totalCost), "Total costs")}${statCard("▦", formatNullableMoney(summary.currentMonthCost), "This month")}${statCard("◒", fuelCard, "Fuel efficiency")}${statCard("⚡", energyCard, "Energy efficiency")}${statCard("↗", totalDistance, "Measured distance")}${statCard("⌁", summary.costPerKm === null ? "—" : `${formatMoney(summary.costPerKm)}/${preferences.distanceUnit}`, "Cost per distance")}${statCard("🔧", String(dueMaintenance), "Services due")}</div><section class="panel analytics-section"><h2>Monthly cost trend</h2>${trend || `<p class="muted">Not enough data to show a trend.</p>`}</section><section class="panel analytics-section"><h2>Spend by category</h2>${categories}</section><section class="panel analytics-section"><h2>Vehicle comparison</h2>${comparisons}</section><section class="panel analytics-section"><h2>Total cost of ownership</h2><p class="muted">${summary.tcoEstimate === null ? "Not enough data for a TCO estimate. Enable TCO for a vehicle and record a complete distance interval plus related costs." : `${formatMoney(summary.tcoEstimate)} per ${preferences.distanceUnit} across vehicles included in TCO.`}</p></section><div class="panel insight"><h2>Next best action</h2><p class="muted">${!vehicles.length ? "Add your first car to begin connecting fuel, expenses, and maintenance." : !fillUps.length && !chargingSessions.length ? "Log fuel or charging records to start measuring efficiency." : dueMaintenance ? "A vehicle has reached its maintenance threshold. Review the Cars tab for the next service kilometre." : "Keep recording complete intervals and costs to make lifetime metrics more useful."}</p><button class="secondary compact-button" data-tab="${!vehicles.length ? "cars" : !fillUps.length && !chargingSessions.length ? "fill-ups" : dueMaintenance ? "cars" : "expenses"}">${!vehicles.length ? "Add a car" : !fillUps.length && !chargingSessions.length ? "Add fuel record" : dueMaintenance ? "Review maintenance" : "Add an expense"}</button></div>`;
+  return `<div class="hero stats-hero"><div><p class="eyebrow">LOCAL INSIGHTS</p><h2>Know what your records are saying</h2><p class="muted">Calculated on this device from complete intervals only. Maintenance remains separate from expense totals and is included in TCO.</p></div><div class="card-actions"><button class="secondary compact-button" data-tab="fuel">View fuel</button><button class="secondary compact-button" data-tab="costs">View costs</button></div></div>${notices ? `<aside class="panel data-notices" aria-label="Data sufficiency">${notices}</aside>` : ""}<div class="stats-grid">${statCard("⛽", String(fillUps.length), "Fill-ups logged")}${statCard("▣", String(expenses.length), "Expenses logged")}${statCard("Σ", formatNullableMoney(summary.totalCost), "Total costs")}${statCard("▦", formatNullableMoney(summary.currentMonthCost), "This month")}${statCard("◒", fuelCard, "Fuel efficiency")}${statCard("⚡", energyCard, "Energy efficiency")}${statCard("↗", totalDistance, "Measured distance")}${statCard("⌁", summary.costPerKm === null ? "—" : `${formatMoney(summary.costPerKm)}/${preferences.distanceUnit}`, "Cost per distance")}${statCard("🔧", String(dueMaintenance), "Services due")}</div><section class="panel analytics-section"><h2>Monthly cost trend</h2>${trend || `<p class="muted">Not enough data to show a trend.</p>`}</section><section class="panel analytics-section"><h2>Spend by category</h2>${categories}</section><section class="panel analytics-section"><h2>Vehicle comparison</h2>${comparisons}</section><section class="panel analytics-section"><h2>Total cost of ownership</h2><p class="muted">${summary.tcoEstimate === null ? "Not enough data for a TCO estimate. Enable TCO for a vehicle and record a complete distance interval plus related costs." : `${formatMoney(summary.tcoEstimate)} per ${preferences.distanceUnit} across vehicles included in TCO.`}</p></section><div class="panel insight"><h2>Next best action</h2><p class="muted">${!vehicles.length ? "Add your first car to begin connecting fuel, expenses, and maintenance." : !fillUps.length && !chargingSessions.length ? "Log fuel or charging records to start measuring efficiency." : dueMaintenance ? "A vehicle has reached its maintenance threshold. Review the Garage tab for the next service kilometre." : "Keep recording complete intervals and costs to make lifetime metrics more useful."}</p><button class="secondary compact-button" data-tab="${!vehicles.length ? "garage" : !fillUps.length && !chargingSessions.length ? "fuel" : dueMaintenance ? "garage" : "costs"}">${!vehicles.length ? "Add a car" : !fillUps.length && !chargingSessions.length ? "Add fuel record" : dueMaintenance ? "Review maintenance" : "Add an expense"}</button></div>`;
 }
 
 function statCard(icon: string, value: string, label: string): string { return `<article class="stat-card"><span class="stat-icon">${icon}</span><strong>${value}</strong><span>${label}</span></article>`; }
@@ -617,8 +669,21 @@ function formatEnergyEfficiency(kwh100km: number): string {
   return `${convertEnergyEfficiency(kwh100km, preferences.energyUnit).toFixed(1)} ${suffix}`;
 }
 function formatDate(value: string): string { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(`${value}T00:00:00`)); }
-function tabLabel(tab: Tab): string { return tab.replace("-", " ").replace(/^\w/, (c) => c.toUpperCase()); }
-function tabIcon(tab: Tab): string { return ({ "fill-ups": "⛽", expenses: "▣", stats: "◒", cars: "🚙", settings: "⚙" })[tab]; }
+function tabLabel(tab: Tab): string {
+  return ({ overview: "Overview", fuel: "Fuel", garage: "Garage", insights: "Insights", settings: "Settings" })[tab];
+}
+function tabIcon(tab: PrimaryTab): string {
+  const paths: Record<PrimaryTab, string> = {
+    overview: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+    fuel: '<path d="M5 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16M4 21h13M8 7h5M16 8h2l2 2v6a2 2 0 0 0 4 0v-5l-3-3"/>',
+    garage: '<path d="m3 11 1.7-5.2A2 2 0 0 1 6.6 4h10.8a2 2 0 0 1 1.9 1.8L21 11v8h-3v-3H6v3H3zM4 11h16M7 12.5h.01M17 12.5h.01"/>',
+    insights: '<path d="M4 19V5M4 19h17M8 15v-4M13 15V7M18 15v-7"/>',
+  };
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths[tab]}</svg>`;
+}
+function profileIcon(): string {
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>';
+}
 function escapeHtml(value: string): string {
   const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" };
   return value.replace(/[&<>"']/g, (char) => entities[char]);
